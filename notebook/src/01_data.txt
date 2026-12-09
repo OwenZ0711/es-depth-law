@@ -4,6 +4,8 @@
 
 MSCF 46982 Market Microstructure and Algorithmic Trading, final paper notebook.
 
+**Authors.** Yanxi Liu, Yulun Wu, Xinyun Gu, Yuchen Lu, Ziyao Zhang.
+
 **Question.** Cont, Kukanov and Stoikov (2014, CKS) show that over short horizons the mid-price change is linear in order-flow imbalance (OFI), with a slope inversely proportional to market depth. We ask whether that *depth law*, $\beta = c\,/\,AD^{\lambda}$, is a mechanical property of the order book or a by-product of depth and information moving together during the day. The September 2018 futures roll gives a test: within a few days liquidity leaves the expiring contract (ESU8) for the next one (ESZ8), while the underlying index, the tick size and the news are identical for both.
 
 **What the notebook does.**
