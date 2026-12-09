@@ -1,0 +1,13 @@
+# Course environment for the notebook. Python 3.10 or newer.
+pykx>=3.0
+keyring>=24
+numpy>=1.26
+pandas>=2.1
+matplotlib>=3.8
+statsmodels>=0.14
+scikit-learn>=1.4
+nbformat>=5.9
+nbconvert>=7.10
+ipykernel>=6.25
+# Only needed for the optional development cache (ES_OFI_CACHE=1):
+pyarrow>=14
