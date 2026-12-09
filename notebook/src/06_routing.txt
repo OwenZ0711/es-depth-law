@@ -1,0 +1,71 @@
+#%% md
+**Reading Table 5.** Timing by depth is worth almost nothing in this market. Charged at independent local slopes, the clock-only schedule saves well under 2% of impact cost and the live-depth schedule saves nothing beyond it; even the circular charge does not rescue it. The reason is visible in the last printed line: impact varies little from block to block within a day, and a five-minute depth forecast error (Table 4) is about as large as that variation. Under transient impact the whole impact cost of a 1% parent is a few thousandths of a tick, against a half-spread of half a tick. This is a negative result, reported as such: the depth law describes impact well, but within one deep contract there is too little predictable variation in depth to trade on.
+
+## 11. Trading application II: splitting an order between the two contracts during the roll
+
+The roll is where the depth law has something large to say. Both contracts give the same index exposure, but one book is several times thinner than the other, and section 8 showed that the law fitted on the deep contract predicts impact in the thin one. A trader who needs $X$ contracts of exposure in a half hour can send a share $w$ to the back month and $1-w$ to the front month.
+
+**Cost per contract.** Let $h_f,h_b$ be the half-spreads (ticks) and $\beta_f,\beta_b$ the impact slopes of the front and back month, and $\kappa=X/K$ the total child size per 10-second bar. With transient impact in each book,
+$$c(w)=(1-w)\,h_f+w\,h_b+\frac{\kappa}{2}\Big[\beta_f(1-w)^2+\beta_bw^2\Big].$$
+
+**Optimal split.** $c(w)$ is convex. Setting $c'(w)=h_b-h_f-\kappa\beta_f(1-w)+\kappa\beta_bw=0$ and imposing $0\le w\le1$,
+$$w^{*}=\min\Big\{1,\ \max\Big\{0,\ \frac{\kappa\beta_f-(h_b-h_f)}{\kappa(\beta_f+\beta_b)}\Big\}\Big\}.$$
+Two things follow. The back month is used only if the order is large enough that the impact saved in the front month exceeds the extra spread paid in the back month, $\kappa\beta_f>h_b-h_f$. And when spreads are equal the split is $w^*=\beta_f/(\beta_f+\beta_b)=D_b^{\lambda}/(D_f^{\lambda}+D_b^{\lambda})$: in proportion to depth raised to the elasticity, which cuts impact cost by the fraction $\beta_f/(\beta_f+\beta_b)$.
+
+**Schedules.** All decisions are made at the start of the window from lagged data only.
+- **FRONT ONLY:** $w=0$, the default of trading the liquid contract.
+- **EQUAL:** $w=\tfrac12$, what a depth-blind constant-slope model implies.
+- **LAW:** $w^*$ evaluated at $\hat\beta_s=\hat c\,AD_{s}^{-\hat\lambda}$ from each contract's depth over the previous five minutes and at each contract's ex-ante half-spread. $\hat c,\hat\lambda$ are the training-day estimates from the front month alone.
+- **ORACLE:** $w^*$ at the realised values, an upper bound that no trader could reach.
+
+**Charging.** Costs use the realised half-spread of each contract in the window and each contract's realised slope $\hat\beta_i$ from the section 7 window regression, which never uses depth. If the law mis-stated impact in the thin book, LAW would over- or under-use it and lose to the simpler rules.
+
+**Caveat.** The two contracts are tied by arbitrage, so order flow in one also moves the other. The split diversifies the *transient*, queue-depletion part of impact, which is local to each book; it does not diversify any permanent, information-driven part. The savings below are therefore an upper bound on what is achievable.
+
+#%% py
+K = 180
+RW = bars.groupby('wid').agg(date=('date', 'first'), win=('win', 'first'), ad0=('ad', 'first'), hsp0=('hsp', 'first'), hs=('spr', lambda x: 0.5 * x.mean()), vol=('vol', 'sum')).reset_index()
+RW = RW.merge(W[['wid', 'beta', 'role']], on='wid'); RW['bhat'] = C * RW.ad0 ** (-LAMBDA)
+PAIR = RW[RW.role == 'front'].merge(RW[RW.role != 'front'], on=['date', 'win'], suffixes=('_f', '_b')).sort_values(['date', 'win'])
+PAIR['period'] = np.where(PAIR.date < ROLL, 'before roll (4-13 Sep)', 'after roll (14-20 Sep)')
+VOL_HH = (PAIR.vol_f + PAIR.vol_b).mean()
+
+def wstar(kap, bf, bb, hf, hb): return np.clip((kap * bf - (hb - hf)) / (kap * (bf + bb)), 0, 1)
+def cpc(w, kap, p): return (1 - w) * p.hs_f + w * p.hs_b + 0.5 * kap * (p.beta_f * (1 - w) ** 2 + p.beta_b * w ** 2)       # realised cost per contract, ticks
+def route(p, share):
+    kap = share * VOL_HH / K
+    w = {'FRONT ONLY': 0.0, 'EQUAL': 0.5, 'LAW': wstar(kap, p.bhat_f, p.bhat_b, p.hsp0_f, p.hsp0_b), 'ORACLE': wstar(kap, p.beta_f, p.beta_b, p.hs_f, p.hs_b)}
+    return {k: (np.broadcast_to(v, len(p)), cpc(v, kap, p)) for k, v in w.items()}
+
+t6 = []
+for per, p in PAIR.groupby('period', sort=False):
+    for share in [0.01, 0.05, 0.10, 0.20]:
+        r = route(p, share); base = r['FRONT ONLY'][1]; imp = 0.5 * share * VOL_HH / K * p.beta_f
+        row = {'period': per, 'parent (share of half-hour volume)': f'{share:.0%}  ({share * VOL_HH:,.0f} contracts)', 'windows': len(p), 'front-only cost': base.mean(), 'of which impact': imp.mean()}
+        for k in ['EQUAL', 'LAW', 'ORACLE']: row[f'{k} saving'] = (base - r[k][1]).mean()
+        d = (base - r['LAW'][1]).values; bs = [d[rng.integers(0, len(d), len(d))].mean() for _ in range(2000)]
+        row.update({'LAW ci_low': np.percentile(bs, 2.5), 'LAW ci_high': np.percentile(bs, 97.5), 'LAW share to back': r['LAW'][0].mean(), 'LAW saving, % of impact': (base - r['LAW'][1]).mean() / imp.mean(),
+                    'LAW saving, USD per parent': (base - r['LAW'][1]).mean() * 12.5 * share * VOL_HH})
+        t6.append(row)
+t6 = pd.DataFrame(t6).set_index(['period', 'parent (share of half-hour volume)'])
+show(t6, 'Table 6. Splitting a half-hour parent between front and back month: cost and savings in ticks per contract (one tick = USD 12.50)',
+     {'windows': '{:.0f}', 'LAW share to back': '{:.0%}', 'LAW saving, % of impact': '{:.0%}', 'LAW saving, USD per parent': '{:,.0f}'}, default='{:.4f}')
+print(f"Depth-law forecast of the back-month slope against its realised value: correlation of logs = {np.corrcoef(np.log(PAIR.bhat_b), np.log(PAIR.beta_b))[0, 1]:.2f}, median ratio = {(PAIR.bhat_b / PAIR.beta_b).median():.2f}")
+
+#%% py
+# Figure 5: routing across the roll
+fig, ax = plt.subplots(1, 2, figsize=(11, 4.2))
+r10 = route(PAIR, 0.10); byday = PAIR.assign(law=r10['LAW'][0], oracle=r10['ORACLE'][0]).groupby('date')[['law', 'oracle']].mean()
+dd = list(byday.index); xd = np.arange(len(dd))
+ax[0].plot(xd, 100 * byday.oracle, color=INK2, marker='o', ms=5, label='ORACLE (realised impact and spread)'); ax[0].plot(xd, 100 * byday.law, color=AQUA, marker='o', ms=5, label='LAW (lagged depth and spread)')
+ax[0].axvline(dd.index(ROLL) - 0.5, color=INK2, lw=1, ls=(0, (4, 3))); ax[0].annotate('roll', xy=(dd.index(ROLL) - 0.5, 2), xytext=(5, 0), textcoords='offset points', color=INK2)
+ax[0].set_xticks(xd[::2]); ax[0].set_xticklabels([dd[i].strftime('%d %b') for i in xd[::2]]); ax[0].set_ylabel('share of parent (%)'); ax[0].set_ylim(0, None)
+ax[0].set_title('Share sent to the back month (parent = 10% of volume)'); ax[0].legend(loc='upper left', fontsize=8.5)
+shares = np.geomspace(0.002, 0.3, 40)
+for per, ls_ in [('before roll (4-13 Sep)', (0, (4, 3))), ('after roll (14-20 Sep)', 'solid')]:
+    p = PAIR[PAIR.period == per]; sv = [((route(p, s)['FRONT ONLY'][1] - route(p, s)['LAW'][1]).mean(), (route(p, s)['FRONT ONLY'][1] - route(p, s)['ORACLE'][1]).mean()) for s in shares]
+    ax[1].plot(100 * shares, [1000 * a for a, _ in sv], color=AQUA, ls=ls_, label=f'LAW, {per}'); ax[1].plot(100 * shares, [1000 * b for _, b in sv], color=INK2, ls=ls_, lw=1.3, label=f'ORACLE, {per}')
+ax[1].axhline(0, color='#bbbbbb', lw=0.8); ax[1].set_xscale('log'); ax[1].set_xlabel('parent size (% of half-hour volume, log scale)'); ax[1].set_ylabel('saving vs front only (0.001 tick per contract)')
+ax[1].set_title('Net saving (spread plus impact) by parent size'); ax[1].legend(loc='upper left', fontsize=8.5)
+fig.suptitle('Figure 5. The depth law tells a trader how much of an order the thin contract can absorb during the roll', x=0.01, ha='left', fontsize=11, fontweight='bold')
+fig.tight_layout(rect=(0, 0, 1, 0.94)); plt.show()

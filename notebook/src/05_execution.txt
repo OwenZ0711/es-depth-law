@@ -1,0 +1,88 @@
+#%% md
+## 10. Trading application I: timing a parent order by forecast impact
+
+**Problem.** Buy a parent order of $X$ contracts over $B$ consecutive five-minute blocks, $q_b$ contracts in block $b$, split evenly over that block's 30 ten-second bars. $R_b$ contracts remain after block $b$ ($R_0=X$, $R_B=0$) and $\beta_b$ is the impact slope in block $b$. A sell parent is the mirror image, so its impact cost is identical and the price drift cancels between the two; we therefore report impact cost only. With a one-tick spread and child orders far smaller than the best queue, every child fills at the touch under every schedule, so the half-spread cost is the same for all schedules.
+
+**Cost under transient impact ($\theta=0$).** Each child of $q_b/30$ contracts moves the price by $\beta_bq_b/30$ while it trades, pays that move on half of itself on average, and the move then decays:
+$$C^{0}=\sum_{b=1}^{B}30\cdot\tfrac12\beta_b\Big(\frac{q_b}{30}\Big)^2=\frac1{60}\sum_{b=1}^{B}\beta_bq_b^2 .$$
+
+**Cost under permanent impact ($\theta=1$).** Each child's move stays for the rest of the order, so it is also paid by everything still to be bought. Using $q\big(\tfrac{q}{2}+R\big)=\tfrac12\big((R+q)^2-R^2\big)$,
+$$C^{1}=\frac12\sum_{b=1}^{B}\beta_b\big(R_{b-1}^2-R_b^2\big).$$
+The two cases bound the truth. With a constant $\beta$, $C^1=\tfrac12\beta X^2$ for every schedule: only *variation* in impact makes scheduling matter.
+
+**Optimal schedule under transient impact.** Minimise $C^0$ subject to $\sum_bq_b=X$. The Lagrangian $\mathcal L=\tfrac1{60}\sum_b\beta_bq_b^2-\mu\big(\sum_bq_b-X\big)$ has first-order conditions $\beta_bq_b=30\mu$, so
+$$q_b^{*}=X\,\frac{\beta_b^{-1}}{\sum_j\beta_j^{-1}}\ \propto\ \frac1{\beta_b}=\frac{D_b^{\lambda}}{c}:$$
+trade more when the book is deep. Substituting back, $C^0_{*}=\tfrac{X^2}{60B}\,\mathrm{HM}(\beta)$ against $C^0_{TWAP}=\tfrac{X^2}{60B}\,\mathrm{AM}(\beta)$ for equal blocks, where AM and HM are the arithmetic and harmonic means of $\beta_b$. The fractional saving is $1-\mathrm{HM}(\beta)/\mathrm{AM}(\beta)\ge 0$, roughly the squared coefficient of variation of impact across the blocks. The saving should therefore grow with the horizon, because depth varies more over a day than over half an hour.
+
+**Three schedules, none of which sees the future.**
+- **TWAP:** $q_b=X/B$.
+- **TOD (clock only):** $q_b\propto \bar D_b^{\hat\lambda}$, where $\bar D_b$ is the average depth in that block of the day on training days.
+- **DEPTH (live):** at the start of block $b$, $q_b=R_{b-1}\dfrac{\hat D_b^{\hat\lambda}}{\hat D_b^{\hat\lambda}+\sum_{j>b}(s_b\bar D_j)^{\hat\lambda}}$, where $\hat D_b$ is the section 9 forecast made at the block's first bar and $s_b=AD_{b}/\bar D^{300s}_{b}$ rescales the time-of-day profile to today's depth level using the five minutes before the block. The last block takes the remainder.
+
+**Charging costs without assuming the answer.** If costs were charged with the same depth law that sets the schedule, a saving would be close to guaranteed. Instead each hold-out block gets its own slope, measured from that block's 30 bars and never using depth:
+$$\tilde\beta_b=\frac{\sum_{k\in b}(\mathrm{OFI}^1_k-\overline{\mathrm{OFI}}_b)(\Delta P_k-\overline{\Delta P}_b)}{\sum_{k\in b}(\mathrm{OFI}^1_k-\overline{\mathrm{OFI}}_b)^2}.$$
+Write $\tilde\beta_b=\beta_b+\eta_b$. A schedule built only from information available before block $b$ starts is uncorrelated with the estimation noise $\eta_b$, so $E\big[\sum_b\eta_bq_b^2\big]=0$: the noise adds variance but no bias. The schedule can lose: if the depth forecast were uninformative, uneven blocks would only raise $\sum_bq_b^2$ above $X^2/B$ and the measured saving would be negative. For comparison we also charge costs with the depth law at realised block depth, labelled *circular*.
+
+**Two horizons.** A half-hour parent ($B=6$; 78 hold-out parents) and a full-session parent ($B=78$; one per hold-out day), each sized at 1% of the average training-day volume over its horizon.
+
+#%% py
+jbar = lambda x: ((x.time - x.time.dt.normalize() - pd.Timedelta('13:30:00')) / pd.Timedelta('10s')).astype(int)
+PROF = F[F.split == 'train'].assign(j=jbar).groupby('j').dep1.mean().reindex(range(2340)).interpolate().values          # training-day depth by bar of day
+PROF_B = PROF.reshape(78, 30).mean(axis=1)                                                                             # ... by five-minute block
+PTRAIL = np.concatenate([[PROF_B[0]], PROF_B[:-1]])                                                                    # ... over the five minutes before each block
+
+E = F[F.split == 'test'].assign(j=jbar); E['b'] = E.j // 30
+def block_row(g):
+    ok = g.dP.notna().values
+    return pd.Series({'Dhat': g.Dhat.iat[0], 'ad': g.ad.iat[0], 'D': g.dep1.mean(), 'beta_loc': slope(g.ofi1.values[ok], g.dP.values[ok])[0], 'a1': g.a1.mean(), 'mid': g.mid.mean()})
+BLK = E.groupby(['date', 'b']).apply(block_row).reset_index()
+BLK['beta_law'] = C * BLK.D ** (-LAMBDA)
+
+def schedules(g, X):
+    """TWAP, TOD and DEPTH block sizes for one parent; g holds its consecutive blocks."""
+    B = len(g); b = g.b.values; pw = PROF_B[b] ** LAMBDA; fut = np.concatenate([np.cumsum(pw[::-1])[::-1][1:], [0.0]])
+    wl = g.Dhat.values ** LAMBDA; s = (g.ad.values / PTRAIL[b]) ** LAMBDA
+    q = np.zeros(B); R = X
+    for k in range(B):
+        q[k] = R if k == B - 1 else R * wl[k] / (wl[k] + s[k] * fut[k]); R -= q[k]
+    return {'TWAP': np.full(B, X / B), 'TOD': X * pw / pw.sum(), 'DEPTH': q}
+
+def cost(q, beta, X):
+    R = X - np.cumsum(q); Rp = np.concatenate([[X], R[:-1]])
+    return (beta * q ** 2).sum() / 60, 0.5 * (beta * (Rp ** 2 - R ** 2)).sum()
+
+vol_hh = F[F.split == 'train'].groupby('wid').vol.sum().mean(); vol_day = F[F.split == 'train'].groupby('date').vol.sum().mean()
+def run(horizon):
+    X = 0.01 * (vol_hh if horizon == 'half hour' else vol_day); rows = []
+    keys = ['date'] if horizon == 'session' else ['date', BLK.b // 6]
+    for key, g in BLK.groupby(keys, sort=False):
+        r = dict(parent=str(key), date=g.date.iat[0], start=g.b.iat[0], mid=g.mid.mean(), max_child_share=(schedules(g, X)['DEPTH'] / 30 / g.a1.values).max())
+        for name, q in schedules(g, X).items():
+            r[f'{name}_0'], r[f'{name}_1'] = cost(q, g.beta_loc.values, X); r[f'{name}_c'] = cost(q, g.beta_law.values, X)[0]
+        rows.append(r)
+    return X, pd.DataFrame(rows)
+
+def saving(df, pol, tag): return 1 - df[f'{pol}_{tag}'].sum() / df[f'TWAP_{tag}'].sum()
+def ci(df, pol, tag, n=2000):
+    if len(df) < 20: return np.nan, np.nan
+    b = [saving(df.iloc[rng.integers(0, len(df), len(df))], pol, tag) for _ in range(n)]; return np.percentile(b, 2.5), np.percentile(b, 97.5)
+
+RES = {h: run(h) for h in ['half hour', 'session']}
+TICK_BP = 0.25 / BLK.mid.mean() * 1e4
+CHARGES = [('0', 'local slopes, transient'), ('1', 'local slopes, permanent'), ('c', 'depth law, transient (circular)')]
+t5 = []
+for h, (X, R_) in RES.items():
+    for tag, lab in CHARGES:
+        for pol in ['TWAP', 'TOD', 'DEPTH']:
+            c_ = R_[f'{pol}_{tag}'].mean() / X; lo, hi = (np.nan, np.nan) if pol == 'TWAP' else ci(R_, pol, tag)
+            wins = np.nan if pol == 'TWAP' else (R_[f'{pol}_{tag}'] < R_[f'TWAP_{tag}']).mean()
+            t5.append({'horizon': f'{h} ({X:,.0f} contracts, {len(R_)} parents)', 'cost charged with': lab, 'schedule': pol, 'cost_ticks': c_, 'cost_bp': c_ * TICK_BP,
+                       'saving_vs_TWAP': np.nan if pol == 'TWAP' else saving(R_, pol, tag), 'ci_low': lo, 'ci_high': hi, 'share_of_parents_ahead': wins})
+t5 = pd.DataFrame(t5).set_index(['horizon', 'cost charged with', 'schedule'])
+show(t5, 'Table 5. Impact cost per contract and saving against TWAP on hold-out days (window-bootstrap 95% interval where there are enough parents)',
+     {'cost_ticks': '{:.4f}', 'cost_bp': '{:.4f}', 'saving_vs_TWAP': '{:.1%}', 'ci_low': '{:.1%}', 'ci_high': '{:.1%}', 'share_of_parents_ahead': '{:.0%}'})
+fomc = (RES['half hour'][1].date == pd.Timestamp('2018-09-26')) & (RES['half hour'][1].start == 48)
+print(f"Half-hour DEPTH saving without the window before the 26 Sep FOMC statement (17:30-18:00 UTC): {saving(RES['half hour'][1][~fomc], 'DEPTH', '0'):.1%} (local slopes, transient)")
+print(f"Largest child order as a share of the best ask queue: half hour {RES['half hour'][1].max_child_share.max():.1%}, session {RES['session'][1].max_child_share.max():.1%};  one tick = {TICK_BP:.2f} bp")
+print(f"Dispersion of impact across blocks, 1 - HM/AM of local slopes: within a half hour {BLK.groupby(['date', BLK.b // 6]).beta_loc.apply(lambda x: 1 - 1 / (x.mean() * (1 / x).mean())).mean():.1%}, within a session {BLK.groupby('date').beta_loc.apply(lambda x: 1 - 1 / (x.mean() * (1 / x).mean())).mean():.1%}")
+

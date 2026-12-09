@@ -1,0 +1,33 @@
+#%% md
+**Reading Table 6 and Figure 5.** After the roll the law sends about a third of a large parent to the thin contract and recovers nearly all of the saving an oracle would get: roughly a quarter to a third of impact cost for parents of 5% of half-hour volume or more. Before the roll the back month is so thin that it can absorb only a few per cent of the order, and the law says so; an equal split, which is what a depth-blind model implies, loses heavily there. For small parents the extra spread in the back month outweighs the impact saved and the law correctly routes almost nothing. The law's forecast of the back-month slope, made from lagged depth with parameters estimated on the *other* contract, tracks the realised slope closely (printed above).
+
+## 12. Conclusions
+
+**Findings.**
+1. **Order flow explains ES prices as CKS found for equities, only more so.** Over 10 seconds, best-level OFI explains about 83% of mid-price changes in the front month (CKS: 65% for S&P 500 stocks). Trade imbalance explains about 43%, almost exactly the share implied by its correlation with total order flow, so trades carry little beyond their weight in OFI. With exact aggressor flags, trades and limit-order flow have the same impact per contract (1.51 against 1.49 ticks per 1,000 contracts; equality is not rejected).
+2. **The depth law is close to mechanical.** Within the day the elasticity of impact to depth is $\hat\lambda=0.91$. Across the two contracts in the same half hour, where information is held fixed and depth differs by up to thirty times, it is $\hat\lambda_X=0.84$ with an $R^2$ of 0.99. Both are below the stylised value of 1, and the level $c\approx0.2$-$0.3$ is below the stylised $\tfrac12$: the ES book is deeper behind the best quotes than a flat book.
+3. **A law fitted on deep days predicts thin books it never saw.** Using only lagged depth and training-day parameters, the law explains 85% of price changes on hold-out days, 75% in the thinning ESU8 book after the roll and 75% in the very thin ESZ8 book before it, against 64%, 59% and 23% for a constant slope. Exact calibration ($\phi=1,\psi=0$) is not rejected in post-roll ESU8 but is rejected in the other two sets, where realised slopes respond to depth somewhat more than the ex-ante law predicts. Lagged depth is a noisy measure of the depth that prevails during the bar, which pulls the ex-ante elasticity (0.80) below the structural one.
+4. **Much of the reported gain from deeper book levels is mechanical in a one-tick market.** Level-ranked multi-level OFI reaches an $R^2$ of 0.98 because every price move shifts all ten ranks. Restricted to price-preserving events, ten levels add about four points of $R^2$ over the best level in a deep book and sixteen points in the thinnest one.
+5. **A simple model is the right forecasting tool.** Ridge regression edges out persistence for five-minute depth; boosted trees match it on validation days and do worse on hold-out days, where depth moves to levels the trees never saw in training and cannot extrapolate to.
+6. **What the law is worth in trading depends on how much depth varies.** Within one deep contract, timing child orders by depth saves almost nothing. Across the two contracts during the roll, the same law tells a trader how much the thin book can absorb and saves up to a third of impact cost on large orders.
+
+**Relation to prior work.** The results extend CKS (2014) from equities to the most liquid futures contract and confirm their single-slope assumption with exact trade signs. They qualify the multi-level results of Xu, Gould and Howison (2019) and Cont, Cucuringu and Zhang (2023) for large-tick instruments. Relative to Takahashi (2025), who relates ES impact to reciprocal depth with a structural VAR, we estimate the elasticity itself and test it across a depth shift that is unrelated to news. The roll comparison is, to our knowledge, new.
+
+**Model choice and its trade-offs.** The two-parameter law is preferred to anything more flexible for three reasons: its parameters have a physical meaning (queue depletion scale and depth elasticity), it extrapolates to depth levels outside the training range, which the tree model demonstrably cannot, and it plugs directly into closed-form trading rules. Its cost is a small, statistically detectable calibration error.
+
+**Limitations.** One month of one product. The impact slopes are reduced-form: within a bar, order flow also reacts to prices, so $\hat\beta$ is not a pure causal effect of a trader's own order, and applying it linearly overstates the permanent impact of large parents. Historical replay cannot capture how other traders would respond. The routing result treats impact in the two books as separable and ignores cross-impact between them.
+
+**Extensions.** Estimate own- and cross-impact jointly for the two contracts (Cont, Cucuringu and Zhang 2023) to bound the routing saving; repeat the test on other rolls and on products with different relative tick sizes (NQ, RTY); replace the linear charge with a concave, decaying propagator (Hafsi, Lillo and Szymanski 2026); and test the routing rule with simulated fills.
+
+## References
+
+- Almgren, R. and Chriss, N. (2001). Optimal execution of portfolio transactions. *Journal of Risk* 3(2), 5-39.
+- Cont, R., Cucuringu, M. and Zhang, C. (2023). Cross-impact of order flow imbalance in equity markets. *Quantitative Finance* 23(10), 1373-1393.
+- Cont, R., Kukanov, A. and Stoikov, S. (2014). The price impact of order book events. *Journal of Financial Econometrics* 12(1), 47-88.
+- Hafsi, Y., Lillo, F. and Szymanski, G. (2026). Calibration of passive market impact with a queue-sensitive propagator model. Working paper, arXiv:2610.38442.
+- Kyle, A. S. (1985). Continuous auctions and insider trading. *Econometrica* 53(6), 1315-1335.
+- Takahashi, M. (2025). Returns and order flow imbalances: intraday dynamics and macroeconomic news effects. Working paper, arXiv:2508.06788.
+- Xu, K., Gould, M. D. and Howison, S. D. (2019). Multi-level order-flow imbalance in a limit order book. *Market Microstructure and Liquidity* 4(3-4).
+
+#%% py
+print(f'Notebook run time: {time.time() - T0:.0f} seconds')

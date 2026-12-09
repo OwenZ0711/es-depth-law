@@ -1,0 +1,7 @@
+# licensed market data must never be committed
+cache/
+*.parquet
+*.csv
+.ipynb_checkpoints/
+__pycache__/
+.DS_Store

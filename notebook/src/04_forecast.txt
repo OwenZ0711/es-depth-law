@@ -1,0 +1,66 @@
+#%% md
+## 9. Forecasting depth: a simple model against machine learning
+
+The depth law turns a depth forecast into an impact forecast, so the forecasting problem a trader actually faces is: *what will best-level depth be over the next five minutes?* Five minutes is the interval at which the schedule in section 10 re-decides. The target is the log of average depth over the next 30 bars, $y_k=\log\big(\tfrac1{30}\sum_{j=0}^{29}D_{k+j}\big)$, and every predictor is known when bar $k$ opens:
+
+$$z_{k-1}=\big(\log D_{k-1},\ \log \bar D^{60s}_{k-1},\ \log AD_{k-1},\ \log AD^{(10)}_{k-1},\ QI_{k-1},\ \log(1+|\mathrm{OFI}^1_{k-1}|),\ \mathrm{TI}_{k-1},\ RV_{k-1},\ \text{minute of day}\big).$$
+
+**Model ladder, simple to complex.**
+- **F0, persistence:** $\hat y_k=\log AD_{k-1}$, the average depth of the last five minutes. No parameters.
+- **F1, ridge regression:** $\hat\theta=\arg\min_\theta\lVert y-Z\theta\rVert^2+\kappa\lVert\theta\rVert^2=(Z^\top Z+\kappa I)^{-1}Z^\top y$ on standardised predictors. Linear and fully interpretable.
+- **F2, gradient-boosted trees:** shallow trees (depth 3), which can pick up non-linearities and interactions at the cost of a model that must be interpreted indirectly.
+
+**Validation.** Models are fitted on training days. The ridge penalty $\kappa$ and the number of boosting rounds are chosen on validation days. Hold-out days are scored once. **Selection rule, fixed in advance:** the trading schedule uses F2 only if it beats F1 by at least two points of validation $R^2$; otherwise the simpler F1 is used.
+
+#%% py
+FEATS = ['l10', 'l60', 'l300', 'lM', 'qi', 'aofi', 'lti', 'rv', 'tod']
+LABEL = {'l10': 'depth, last 10 s (log)', 'l60': 'depth, last 60 s (log)', 'l300': 'depth, last 300 s (log)', 'lM': '10-level depth, last 300 s (log)', 'qi': 'queue imbalance',
+         'aofi': 'previous-bar |OFI| (log)', 'lti': 'previous-bar trade imbalance', 'rv': 'realised variance, 300 s', 'tod': 'minute of day'}
+F = bars[bars.role == 'front'].sort_values(['date', 'time']).copy()
+F['y'] = np.log(F.groupby('date').dep1.transform(lambda x: x[::-1].rolling(30).mean()[::-1]))     # target: next five minutes
+F['l10'] = np.log(F.d10); F['l60'] = np.log(F.d60); F['l300'] = np.log(F.ad); F['lM'] = np.log(F.adM); F['aofi'] = np.log1p(F.lofi.abs())
+F = F.dropna(subset=FEATS)
+ftr, fva, fte = (F[(F.split == s) & F.y.notna()] for s in ('train', 'val', 'test'))
+ymu = ftr.y.mean()
+def score(y, p): return dict(RMSE=np.sqrt(((y - p) ** 2).mean()), R2=1 - ((y - p) ** 2).sum() / ((y - ymu) ** 2).sum())
+
+alphas = [0.1, 1, 10, 100, 1000, 10000]
+ridges = {a: make_pipeline(StandardScaler(), Ridge(alpha=a)).fit(ftr[FEATS], ftr.y) for a in alphas}
+KAPPA = min(alphas, key=lambda a: score(fva.y, ridges[a].predict(fva[FEATS]))['RMSE']); F1 = ridges[KAPPA]
+gb = HistGradientBoostingRegressor(max_depth=3, learning_rate=0.06, max_iter=300, early_stopping=False, random_state=0).fit(ftr[FEATS], ftr.y)
+val_rmse = [np.sqrt(((fva.y - p) ** 2).mean()) for p in gb.staged_predict(fva[FEATS])]; ROUNDS = int(np.argmin(val_rmse)) + 1
+F2 = HistGradientBoostingRegressor(max_depth=3, learning_rate=0.06, max_iter=ROUNDS, early_stopping=False, random_state=0).fit(ftr[FEATS], ftr.y)
+
+preds = {'F0 persistence': lambda d: d.l300.values, 'F1 ridge': lambda d: F1.predict(d[FEATS]), 'F2 boosted trees': lambda d: F2.predict(d[FEATS])}
+t4 = pd.DataFrame({name: {**{f'val_{k}': v for k, v in score(fva.y, f(fva)).items()}, **{f'holdout_{k}': v for k, v in score(fte.y, f(fte)).items()}} for name, f in preds.items()}).T
+t4['holdout_skill_vs_F0'] = 1 - (t4.holdout_RMSE / t4.holdout_RMSE.iloc[0]) ** 2
+show(t4, f'Table 4. Forecasts of log average depth over the next five minutes (ridge penalty {KAPPA:g}, {ROUNDS} boosting rounds, both chosen on validation days)', default='{:.4f}')
+
+# one paired comparison of the complex against the simple model, resampling hold-out windows
+d = pd.DataFrame({'wid': fte.wid.values, 'diff': (fte.y.values - F1.predict(fte[FEATS])) ** 2 - (fte.y.values - F2.predict(fte[FEATS])) ** 2}).groupby('wid')['diff'].agg(['sum', 'count'])
+bs = [(lambda i: d['sum'].values[i].sum() / d['count'].values[i].sum())(rng.integers(0, len(d), len(d))) for _ in range(2000)]
+gain_val = t4.loc['F2 boosted trees', 'val_R2'] - t4.loc['F1 ridge', 'val_R2']
+USE = 'F2 boosted trees' if gain_val >= 0.02 else 'F1 ridge'
+print(f'Hold-out squared-error gain of F2 over F1: {d["sum"].sum() / d["count"].sum():.5f}  (95% window-bootstrap interval {np.percentile(bs, 2.5):.5f} to {np.percentile(bs, 97.5):.5f})')
+print(f'Validation R2 gain of F2 over F1: {gain_val:+.4f}  ->  the schedule uses {USE}')
+F['Dhat'] = np.exp(preds[USE](F))
+
+#%% md
+**Interpreting the two models.** For both models we measure permutation importance on the hold-out days: the rise in RMSE when one predictor is shuffled. For the boosted trees we also trace the partial dependence on depth over the last five minutes, $\mathrm{PD}(v)=\frac1N\sum_i \hat f(v, z_{i,-j})$, and set it beside the ridge model's straight line.
+
+#%% py
+# Figure 4: what the two forecasting models use
+imp = {name: permutation_importance(m, fte[FEATS], fte.y, scoring='neg_root_mean_squared_error', n_repeats=5, random_state=0).importances_mean for name, m in [('F1 ridge', F1), ('F2 boosted trees', F2)]}
+order = np.argsort(imp['F2 boosted trees'] + imp['F1 ridge']); yb = np.arange(len(FEATS)); bh = 0.36
+fig, ax = plt.subplots(1, 2, figsize=(11, 4.2), gridspec_kw={'width_ratios': [1.25, 1]})
+ax[0].barh(yb + bh / 2 + 0.01, imp['F1 ridge'][order], bh, color=INK2, label='F1 ridge'); ax[0].barh(yb - bh / 2 - 0.01, imp['F2 boosted trees'][order], bh, color=AQUA, label='F2 boosted trees')
+ax[0].set_yticks(yb); ax[0].set_yticklabels([LABEL[FEATS[i]] for i in order], color=INK); ax[0].set_xlabel('rise in hold-out RMSE when the predictor is shuffled (log points)')
+ax[0].set_title('Permutation importance'); ax[0].legend(loc='lower right'); ax[0].grid(axis='y', visible=False)
+grid = np.linspace(*np.percentile(fte.l300, [2, 98]), 40)
+base = fte[FEATS].iloc[::10].copy()
+pd_gb = np.array([F2.predict(base.assign(l300=g)).mean() for g in grid]); pd_rg = np.array([F1.predict(base.assign(l300=g)).mean() for g in grid])
+ax[1].plot(np.exp(grid), np.exp(pd_rg), color=INK2, label='F1 ridge'); ax[1].plot(np.exp(grid), np.exp(pd_gb), color=AQUA, label='F2 boosted trees')
+ax[1].set_xscale('log'); ax[1].set_yscale('log'); ax[1].set_xlabel('depth over the last five minutes (contracts)'); ax[1].set_ylabel('predicted depth, next five minutes (contracts)')
+ax[1].set_title('Partial dependence on depth over the last five minutes'); ax[1].legend(loc='upper left')
+fig.suptitle('Figure 4. Both models lean on recent depth; the trees add little that the linear model misses', x=0.01, ha='left', fontsize=11, fontweight='bold')
+fig.tight_layout(rect=(0, 0, 1, 0.94)); plt.show()
