@@ -1,0 +1,280 @@
+\documentclass[10pt]{article}
+\usepackage{amsmath,amssymb}% loaded before the preamble: with this TeX bundle amssymb after newtxmath stops on \Bbbk
+\input{preamble}
+
+\newcommand{\ind}[1]{\mathbf{1}\{#1\}}
+\newcommand{\bid}{\mathrm{bid}}
+\newcommand{\ask}{\mathrm{ask}}
+\newcommand{\fr}{\mathrm{front}}
+\newcommand{\bk}{\mathrm{back}}
+\makeatletter
+% author-year reference list: hanging indent, no numeric labels
+\renewenvironment{thebibliography}[1]{\section*{References}
+  \list{}{\usecounter{enumiv}\setlength{\labelwidth}{0pt}\setlength{\labelsep}{0pt}\setlength{\leftmargin}{1.3em}%
+  \setlength{\itemindent}{-1.3em}\setlength{\itemsep}{0pt}\setlength{\parsep}{0pt}\setlength{\topsep}{0pt}}%
+  \sloppy\sfcode`\.\@m}{\endlist}
+\renewcommand{\@biblabel}[1]{}
+\makeatother
+
+\title{\Large\bfseries Is the Depth Law of Order-Flow Impact Mechanical?\\[2pt]
+A Test on Two Order Books for One Index during the E-mini S\&P 500 Roll}
+\author{[Team member names]}
+\date{\vspace{-2em}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}\noindent
+Cont, Kukanov and Stoikov (2014) show that short-horizon price changes are linear in order-flow imbalance, with slope inversely proportional to depth. We test whether this depth law is mechanical on the September 2018 roll, when two E-mini S\&P 500 contracts differ in depth up to 47-fold. Order flow explains 83\% of 10-second price changes. Given that flow, a slope from lagged depth and two pre-roll parameters explains 74\% to 85\% on later days and in both thin books (cross-contract elasticity 0.87). Yet the law is book accounting, not a local price: the basis responds to a book's own flow with at most about an eighth of its slope. Timing by forecast depth saves essentially nothing, and splitting across contracts, seemingly worth 25\% to 32\% of impact cost, about zero.
+\end{abstract}
+
+\section{Introduction}
+
+Cont, Kukanov and Stoikov (2014, hereafter CKS) show that over short intervals the mid-price change is linear in order-flow imbalance (OFI) at the best quotes, with a slope $\beta$ that falls with their average depth $\AD$, the depth law:
+\begin{equation}\label{eq:law}
+\beta = c\,/\,\AD^{\lambda}.
+\end{equation}
+Their stylised book gives $\lambda=1$ and $c=\tfrac12$, and they estimate an elasticity near one for 50 US stocks. Jin, Kearney, Li and Yang (2023) find 0.83 to 0.89 for a commodity future, and Takahashi (2025) fixes it at one for the E-mini S\&P 500.
+
+These estimates use depth that varies over time in one book, and depth and information both follow the trading day. In Kyle (1985) impact is the reciprocal of market depth, yet it reflects private information, not queue size. The law has two readings: queue arithmetic, valid in any book of a given depth, or a by-product of depth and information moving together. The reading matters to a trader: timing orders needs predictable variation in depth, and splitting an order between two books needs the slope in each to be the price paid there.
+
+The quarterly futures roll separates the two. In September 2018 liquidity moves within days from the expiring E-mini contract (ESU8) to the next one (ESZ8). Until ESU8 stops trading, two books quote one index with the same tick size and news, at depths that differ by a factor of up to 47 in the same half hour. This is a contrast in depth, not an exogenous shock: the contracts are tied by arbitrage, and that tie decides what the law means.
+
+We report four findings. (i) \emph{The law transfers:} two parameters fitted on deep pre-roll days predict the slope on later days and in both thin books better than depth-blind slopes or boosted trees. (ii) \emph{The elasticity depends on what is held fixed:} 0.81 to 1.07 in the time series and 0.87 across the two contracts in the same half hour. (iii) \emph{The law is book accounting, not a local price:} the basis responds to a book's own flow with at most about an eighth of its slope. (iv) \emph{Rules that read the slope as a price,} timing by depth or splitting orders across contracts, \emph{do not lower cost.} Hyun, Park and Lee (2016) compare nearby and second-month futures without a depth law. To our knowledge, a free depth exponent for the E-mini, this same-interval test and the size of the rank shift that Xu, Gould and Howison (2019) note in level-ranked multi-level OFI are new.
+
+\section{Data, features and design}\label{sec:data}
+
+We use CME Level 2 depth data (ten levels a side) for ESU8 and ESZ8 on the 19 trading days from 4 to 28 September 2018: 80,640 ten-second bars on 32 contract-days. The session is 13:30--20:00 UTC; the half hour before it fills the lagged variables. One tick is $\delta=0.25$ index points, USD 12.50 or 0.85 basis points (bp); slopes are in ticks per 1,000 contracts.
+
+\textit{Order flow and features.} After book event $n$ the best bid has price $P^{\bid}_n$ and size $B_n$, and the best ask has price $P^{\ask}_n$ and size $A_n$. Following CKS, the order flow of the event is
+\begin{equation}\label{eq:event}
+e_n = B_n\ind{P^{\bid}_n\ge P^{\bid}_{n-1}} - B_{n-1}\ind{P^{\bid}_n\le P^{\bid}_{n-1}} - A_n\ind{P^{\ask}_n\le P^{\ask}_{n-1}} + A_{n-1}\ind{P^{\ask}_n\ge P^{\ask}_{n-1}}.
+\end{equation}
+Bar $k$ covers the 10 seconds $[t_{k-1},t_k)$ and has $\OFI_k=\sum_{n\in k}e_n$; $\OFI^{\mathrm{NPC}}_k$ keeps only events that leave both best prices unchanged, and $\OFI^{(m)}_k$ applies \eqref{eq:event} to the $m$-th ranked price level. With mid price $p_t=\tfrac12(P^{\ask}_t+P^{\bid}_t)$, trade size $v_\tau$ and exchange-reported aggressor side $d_\tau=\pm1$, the other features are
+\begin{equation}\label{eq:feat}
+\begin{aligned}
+&\Delta P_k=\frac{p_{t_k}-p_{t_{k-1}}}{\delta},\qquad
+\TI_k=\sum_{\tau\in k}d_\tau v_\tau,\qquad
+D_k=\frac1{10}\sum_{j=0}^{9}\frac{B_{t_{k-1}+j}+A_{t_{k-1}+j}}{2},\qquad
+\AD_{k-1}=\frac1{30}\sum_{j=1}^{30}D_{k-j},\\
+&QI_{k-1}=\frac{B_{t_{k-1}}-A_{t_{k-1}}}{B_{t_{k-1}}+A_{t_{k-1}}},\qquad
+s_k=\frac{P^{\ask}_{t_{k-1}}-P^{\bid}_{t_{k-1}}}{\delta},\qquad
+h_{k-1}=\frac1{30}\sum_{j=1}^{30}\frac{s_{k-j}}{2},\qquad
+RV_{k-1}=\sum_{j=1}^{30}\Delta P_{k-j}^{2}:
+\end{aligned}
+\end{equation}
+price change, trade imbalance, bar depth, ex-ante depth over 300 seconds, queue imbalance and spread at the bar open, trailing half-spread and realised variance. $\AD_i$ averages $D_k$ over window $i$; $\AD^{(10)}_{k-1}$ is ex-ante depth per level over ten levels.
+
+\textit{Design and look-ahead.} The front month is the contract with the larger session volume. ESZ8 first out-trades ESU8 on 14 September (the roll) and ESU8 last trades on 20 September. These dates set a chronological split: training days 4--13 September, validation days 14--20 September and hold-out days 21--28 September, scored once. All parameters are fitted on front-month training bars. The law has no hyper-parameter; only the ridge penalty and the boosting rounds of the depth forecasts in Section~\ref{sec:trade} are chosen on validation days. Three evaluation sets lie outside the fitting sample: the hold-out front month (out of sample), ESU8 after the roll (out of sample and out of regime) and ESZ8 before the roll (out of regime, on training dates). Tables~\ref{tab:lambda} and \ref{tab:price}A are contemporaneous. In the ex-ante tests each model is given the bar's own $\OFI_k$, but every input to a slope, a forecast or a trading decision is lagged by at least one bar or read at the bar open. Bars must open with a one-tick spread, and a half-hour window needs 144 such bars (of 180) in the front month or 30 in the back month: 414 windows with depths of 3.7 to 383 contracts. The filter binds in the thinnest book only, where it keeps 21\% to 70\% of ESZ8 bars a day on 4--7 September, so that 64\% of valid pre-roll ESZ8 bars fall on 10--13 September.
+
+\section{The depth law: model and estimators}\label{sec:model}
+
+\textit{Stylised book.} CKS take a book with $D$ contracts at every price level and all activity at the best quotes. Let $L^{+},C^{+}$ be limit buys and cancellations at the bid over an interval, $L^{-},C^{-}$ their counterparts at the ask, and $M^{+},M^{-}$ market buys and sells. Each quote moves one tick per $D$ contracts added or removed, so $\Delta P^{\bid}=\lceil (L^{+}-C^{+}-M^{-})/D\rceil$ and $\Delta P^{\ask}=-\lceil (L^{-}-C^{-}-M^{+})/D\rceil$. Averaging the two and collecting the rounding in $\epsilon$,
+\begin{equation}\label{eq:stylised}
+\Delta P=\tfrac12\big(\Delta P^{\bid}+\Delta P^{\ask}\big)=\frac{(L^{+}-C^{+}-M^{-})-(L^{-}-C^{-}-M^{+})}{2D}+\epsilon=\frac{\OFI}{2D}+\epsilon ,
+\end{equation}
+so $c=\tfrac12$ and $\lambda=1$ in \eqref{eq:law}. The derivation uses no information: it counts the contracts needed to move the price. Real books are not flat, so $c$ and $\lambda$ are estimated.
+
+\textit{Two-stage estimator (explanatory).} In each half-hour window $i$ we fit $\Delta P_k=\alpha_i+\beta_i\OFI_k+\varepsilon_k$ by OLS, and repeat it with $\TI_k$ and $\OFI^{\mathrm{NPC}}_k$; if $\varepsilon$ is uncorrelated with $\TI$, then $R^2_{\TI}=\rho^2_{\OFI,\TI}R^2_{\OFI}$. The law $\beta_i=c\,\AD_i^{-\lambda}e^{\nu_i}$, with error $\nu_i$, gives a second stage across windows and, differenced between ESU8 ($U$) and ESZ8 ($Z$) in the same half hour, a cross-contract regression:
+\begin{equation}\label{eq:twostage}
+\log\hat\beta_i=\log c-\lambda\log \AD_i+u_i ,\qquad\qquad
+\log\big(\hat\beta^{U}_i/\hat\beta^{Z}_i\big)=a-\lambda_X\log\big(\AD^{U}_i/\AD^{Z}_i\big)+u_i .
+\end{equation}
+The first is run pooled and with day and half-hour fixed effects (day-clustered errors). In the second, anything common to the half hour, including information, drops out: $\lambda_X$ holds information fixed, and one law for both books implies $a=0$.
+
+\textit{Ex-ante law.} A trader needs the slope before trading, so we set $\beta_{k|k-1}=c\,\AD_{k-1}^{-\lambda}$ and pool all bars:
+\begin{equation}\label{eq:exante}
+\Delta P_k=\alpha+c\,x_k(\lambda)+\varepsilon_k,\quad x_k(\lambda)=\OFI_k\,\AD_{k-1}^{-\lambda};\qquad
+\hat\lambda=\arg\min_{\lambda\in[0,2]}\sum_k\big(\Delta P_k-\hat\alpha(\lambda)-\hat c(\lambda)\,x_k(\lambda)\big)^2 .
+\end{equation}
+For fixed $\lambda$ the model is linear, so $\hat\alpha(\lambda)$ and $\hat c(\lambda)$ are OLS estimates and $\hat\lambda$ is found on a grid of step 0.02 (profile least squares, maximum likelihood under Gaussian errors). Standard errors use 500 bootstrap draws of whole windows.
+
+\textit{Calibration test and benchmarks.} Outside the training sample we nest the fitted slope $\hat\beta_{k|k-1}=\hat c\,\AD_{k-1}^{-\hat\lambda}$ in
+\begin{equation}\label{eq:calib}
+\Delta P_k=\alpha+\phi\,\big(\hat\beta_{k|k-1}\OFI_k\big)+\psi\,\OFI_k+\varepsilon_k,\qquad H_0:\ \theta\equiv(\phi,\psi)=(1,0)\equiv\theta_0,
+\end{equation}
+and test $H_0$ with the Wald statistic $(\hat\theta-\theta_0)^{\!\top}\hat V^{-1}(\hat\theta-\theta_0)\sim\chi^2_2$, with $\hat V$ clustered by window or by day. Fit is $R^2=1-\mathrm{SSE}/\mathrm{SST}$, with SST around the training mean. The benchmarks are a constant slope, a clock slope (the training mean of $\hat\beta_i$ by half hour of the day) and boosted trees of depth 3 on $(\OFI_k,\AD_{k-1})$, the law's inputs without its functional form.
+
+\section{The law holds and transfers across books}\label{sec:holds}
+
+\textit{Order flow and the slope.} Across the 247 front-month windows best-level OFI explains 83.4\% of 10-second mid-price changes, against an average of 65\% for the stocks of CKS, and 70.5\% and 79.6\% in the two thin books. Trade imbalance explains 43.3\%, the share its correlation with OFI implies (43.1\%): trades matter only as part of order flow. CKS, who sign trades with a quote rule, report 32\%. Without price-changing events the fit falls only to 0.786, where CKS report 35\% to 60\%. The slope rises as depth falls (Figure~\ref{fig:law}), and $\hat\beta_i\AD_i$ is 0.20 to 0.31, not the stylised 0.5: the book is not flat.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig2}
+\caption{The depth law across regimes and contracts. \emph{Left:} impact slope $\hat\beta_i$ against window depth $\AD_i$ for 414 windows (filled: front month; open: back month). The solid line is fitted to front-month windows only, yet back-month windows lie along its extension, below the stylised $1/(2\AD)$ line (dashed). \emph{Right:} 167 half hours in both contracts; the solid line has slope $-\hat\lambda_X=-0.87$, the dashed line $-1$.}\label{fig:law}
+\end{figure}
+
+\begin{table}[t]
+\caption{The depth elasticity by the variation that identifies it, from the two regressions in \eqref{eq:twostage}; both are contemporaneous. Standard errors are clustered by day; $t$ tests an elasticity of one; $R^2$ is the within $R^2$ in fixed-effect (FE) rows.}\label{tab:lambda}
+\small\setlength{\tabcolsep}{3.5pt}
+\begin{minipage}[t]{0.45\textwidth}
+\begin{tabular}[t]{@{}lrrrrr@{}}
+\multicolumn{6}{@{}l}{\emph{A. Across front-month half-hour windows (19 days)}}\\
+\toprule
+ & Obs. & $\hat\lambda$ & s.e. & $t$ & $R^2$\\
+\midrule
+Pooled & 247 & 0.913 & 0.025 & $-3.4$ & 0.837\\
+Day FE (within day) & 247 & 1.065 & 0.037 & $+1.8$ & 0.804\\
+Half-hour-of-day FE & 247 & 0.808 & 0.029 & $-6.5$ & 0.846\\
+Day and half-hour FE & 247 & 0.865 & 0.050 & $-2.7$ & 0.709\\
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.53\textwidth}\raggedleft
+\begin{tabular}[t]{@{}lrrrrr@{}}
+\multicolumn{6}{@{}l}{\emph{B. Across the two contracts in the same half hour (13 days)}}\\
+\toprule
+ & Obs. & $\hat\lambda_X$ & s.e. & $t$ & $R^2$\\
+\midrule
+Pooled, both sides of the roll & 167 & 0.873 & 0.028 & $-4.5$ & 0.979\\
+Before the roll (ESZ8 is thin) & 102 & 0.906 & 0.080 & $-1.2$ & 0.857\\
+After the roll (ESU8 is thin) & 65 & 0.624 & 0.059 & $-6.4$ & 0.773\\
+Pooled, separate pre-roll intercept & 167 & 0.867 & 0.075 & $-1.8$ & 0.979\\
+Pooled, 90-bar rule for back month & 145 & 0.868 & 0.034 & $-3.8$ & 0.979\\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+\textit{The elasticity depends on what is held fixed.} Pooled over front-month windows $\hat\lambda=0.913$ (s.e.\ 0.025; Table~\ref{tab:lambda}), near the 0.83 to 0.89 of Jin et al., but only 46\% of the variance of log depth is within the day. Within the day the elasticity is 1.065 (0.037), indistinguishable from one, as for 35 of 50 stocks in the preprint of CKS (arXiv:1011.6402v3). At a fixed half hour of the day it is 0.808 (0.029), and with both effects 0.865 (0.050): depth and impact both seem to follow the clock. The estimate also differs across the three splits (0.921, 0.847 and 1.130; $p=0.002$), so no single time-series number is structural.
+
+The cross-contract regression removes the clock. Across 167 half hours $\hat\lambda_X=0.873$ (0.028) and $\hat a=-0.011$. The estimate is within 0.06 of the two clock-adjusted ones and 0.19 below the within-day one ($z=4.2$ if the two are treated as independent, although they share windows). The pooled $R^2$ of 0.979 overstates the precision: 89\% of the variance of the log depth ratio lies between the two sides of the roll. The rejection of a unit elasticity rests on that contrast (0.867, s.e.\ 0.075, with a separate pre-roll intercept). Within a regime the estimate is 0.906 before the roll and 0.624 after it. With information held fixed the elasticity is thus 0.6 to 0.9, and the scaling is not a by-product of depth and information moving together.
+
+\begin{table}[t]
+\caption{The ex-ante law $\hat\beta_{k|k-1}=0.105\,\AD_{k-1}^{-0.80}$, fitted on 18,701 training bars, and benchmarks fitted on the same bars: $R^2$ by evaluation set (mean lagged depth in parentheses) and the calibration test \eqref{eq:calib} (window-clustered s.e.; $\hat\psi$ per 1,000 contracts; Wald $p$-values with window and day clusters). Each model is given the bar's own $\OFI_k$; only the slopes are ex ante.}\label{tab:exante}
+\centering\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+ & \multicolumn{4}{c}{$R^2$ by model} & \multicolumn{3}{c}{Calibration of the law}\\
+\cmidrule(lr){2-5}\cmidrule(l){6-8}
+Evaluation set (depth) & Law & Constant & Clock & Trees & $\hat\phi$ (s.e.) & $\hat\psi$ (s.e.) & $p$: window; day\\
+\midrule
+Training, in sample (169) & 0.868 & 0.836 & 0.852 & 0.869 & 1.042 (0.055) & $-0.074$ (0.098) & 0.75; 0.17\\
+Hold-out front month, out of sample (230) & 0.851 & 0.639 & 0.758 & 0.844 & 1.209 (0.060) & $-0.328$ (0.083) & 0.0002; 0.0003\\
+ESU8 after roll, out of sample and of regime (87) & 0.747 & 0.587 & 0.596 & 0.684 & 0.920 (0.091) & $\phantom{-}0.342$ (0.319) & 0.28; 0.23\\
+ESZ8 before roll, out of regime (20) & 0.741 & 0.200 & 0.202 & 0.240 & 1.217 (0.070) & $-0.854$ (0.428) & 0.0005; 0.15\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{An ex-ante law.} On the training bars $\hat\lambda=0.80$ (bootstrap 95\% interval 0.71 to 0.88) and $\hat c=0.105$ (s.e.\ 0.023). The elasticity is below the second-stage 0.921 for the same days because depth is averaged over a shorter horizon (0.94 with the half-hour average), not because it is lagged (0.74 with same-bar depth). Given each bar's flow, the law explains 85.1\% of 10-second price changes on hold-out days, 74.7\% in ESU8 after the roll and 74.1\% in ESZ8 before it (Table~\ref{tab:exante}). It beats the clock by 9 points in the deep book and by 15 and 54 in the thin books, where a deep-book slope is the wrong size.
+
+\textit{Simple against flexible.} The trees match the law in sample and nearly on hold-out days, where 1\% of bars have lagged depth outside the training range of 83 to 470 contracts. Where 51\% and 98\% of bars lie outside it they reach 0.684 and 0.240: a tree predicts a constant beyond the range it has seen, and the power law extrapolates. Its two parameters can also be read and tested, so we keep it. The thin books identify the exponent: with $\lambda$ fixed at 0.6 or 1 and $c$ refitted, the pre-roll ESZ8 fit falls from 0.741 to 0.59. Calibration is not exact. On hold-out days $\hat\phi=1.21$, $\hat\psi=-0.33$ and $H_0$ is rejected: the realised slope falls with depth faster than predicted. In ESZ8 before the roll the rejection holds with window clusters only and comes from 4 to 7 September, at a depth of 8. Refitting without the evaluated day moves its $R^2$ to 0.739. Our front-month label uses same-day volume; the previous day's label differs on 14 September only and gives a hold-out $R^2$ of 0.852.
+
+\textit{A by-product: multi-level OFI.} Cont, Cucuringu and Zhang (2023) scale level imbalances by ten-level depth, keep the first principal component and raise their in-sample adjusted $R^2$ from 71.16\% to 87.14\%. With $\xi^{(m)}_k=\OFI^{(m)}_k/\AD^{(10)}_{k-1}$ and the first principal component $\omega_1$ on training bars, $\OFI^{I}_k=\omega_1^{\top}\xi_k/\lVert\omega_1\rVert_1$ fits 0.98 in all sets, but largely by construction. When the best price moves one tick every deeper rank shifts to a new price and records a whole resting queue as flow, which alone explains 0.977 to 0.988 of price changes. On price-preserving events levels 2 to 10 add $-0.1$ to $+3.9$ points on hold-out days as one component and 5.0 to 9.9 as a multiple regression, across depth scalings. This extends the best-level caveat of CKS.
+
+\section{The slope is not a local price}\label{sec:local}
+
+The thin book has the slope its depth predicts, but an order sent there need not move the price by that slope, because the two books quote one index. If the price change is common, the cross-contract elasticity only measures how the scale of a book's order flow varies with its depth. Let $\beta_f$ and $\beta_b$ be the window slopes of the front and the back month. If impact is local to each book, $\Delta P^{\fr}_k=\beta_f\OFI^{\fr}_k+\varepsilon_k$ and likewise for the back month, so the change in the basis satisfies
+\begin{equation}\label{eq:basis}
+\Delta P^{\bk}_k-\Delta P^{\fr}_k=a_0+\ell\,\big(\beta_b\OFI^{\bk}_k-\beta_f\OFI^{\fr}_k\big)+\zeta_k
+\end{equation}
+with $\ell=1$. If both mids follow one common price, the basis responds to neither flow and $\ell=0$; in between, $\ell$ is the local share of each slope. We estimate \eqref{eq:basis} on the 10-second bars valid in both contracts.
+
+\begin{table}[t]
+\caption{The slope as a price. Panel A (contemporaneous): coefficients in ticks per 1,000 contracts, window-clustered s.e.; ``joint'' rows use both order flows. Panel B: saving of the split \eqref{eq:split} set by the law from lagged data (LAW) against the front month only, by local share $\ell$ in \eqref{eq:gl}. Panel C: impact cost per contract of a TWAP parent of 1\% of volume (873 and 11,346 contracts) under the bounds of \eqref{eq:cost}, at each block's own regression slope; the oracle uses future information. The last three rows of panel A are window medians.}\label{tab:price}
+\small\setlength{\tabcolsep}{3.5pt}
+\begin{minipage}[t]{0.47\textwidth}
+\begin{tabular}[t]{@{}lrr@{}}
+\multicolumn{3}{@{}l}{\emph{A. Tests of local impact, 10-second bars}}\\
+\toprule
+ & Before roll & After roll\\
+\midrule
+Corr.\ of the two mid changes & 0.941 & 0.845\\
+\quad same, 30-second changes & 0.981 & 0.935\\
+Corr.\ of the two order flows & 0.735 & 0.905\\
+Local share $\hat\ell$ in \eqref{eq:basis} (s.e.) & 0.000 (0.010) & 0.133 (0.025)\\
+Back mid on back flow, alone & 7.360 & 2.950\\
+Back mid on back flow, joint & 0.657 (0.266) & 1.667 (0.201)\\
+Back mid on front flow, joint & 1.608 (0.055) & 0.711 (0.080)\\
+S.d.\ of mid change, back/front & 0.996 & 1.029\\
+S.d.\ of order flow, front/back & 11.547 & 2.226\\
+Slope $\hat\beta_i$, back/front & 10.730 & 2.083\\
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.515\textwidth}\raggedleft
+\begin{tabular}[t]{@{}lrrr@{}}
+\multicolumn{4}{@{}l}{\emph{B. Split after the roll, by parent share of half-hour volume}}\\
+\toprule
+ & 5\% & 10\% & 20\%\\
+\midrule
+Front-only transient impact (ticks) & 0.0196 & 0.0392 & 0.0784\\
+LAW saving (\% of it): separable, $\ell=1$ & $+25.4$ & $+30.0$ & $+32.1$\\
+\quad local part only, $\ell=0.133$ & $-2.0$ & $+1.1$ & $+2.8$\\
+\quad common impact, $\ell=0$ & $-6.2$ & $-3.3$ & $-1.7$\\
+\quad joint-regression coefficients & $-16.0$ & $-13.5$ & $-12.2$\\
+\bottomrule
+\end{tabular}
+
+\vspace{6pt}
+\begin{tabular}[t]{@{}lrrrr@{}}
+\multicolumn{5}{@{}l}{\emph{C. Timing on hold-out days: saving against TWAP (\%)}}\\
+\toprule
+Parent and bound & TWAP cost (ticks) & Clock & Live & Oracle\\
+\midrule
+Half hour, transient & 0.0036 & $+0.29$ & $-0.31$ & $+1.40$\\
+Half hour, permanent & 0.6528 & $+0.13$ & $+0.06$ & $+0.96$\\
+Session, transient & 0.0036 & $+1.35$ & $+0.55$ & $+4.51$\\
+Session, permanent & 8.8196 & $+0.28$ & $+0.27$ & $+2.60$\\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+The two mid changes are correlated 0.941 before and 0.845 after the roll (Table~\ref{tab:price}A). The local share $\hat\ell$ is 0.000 (s.e.\ 0.010) before the roll and 0.133 (0.025) after it. Before the roll the ESZ8 mid's coefficient on its own flow is 7.36 alone and 0.66 with front-month flow included, a reduced-form division on which the basis test does not depend. Since $\beta=\rho\,\sigma_{\Delta P}/\sigma_{\OFI}$, with $\rho$ the correlation of flow and price change, a common price change lets slopes differ only by the scale of order flow. In the median window order flow is 11.5 and 2.2 times larger in the front month and the back-month slope 10.7 and 2.1 times.
+
+The depth law is therefore mechanical in the sense of book accounting. The price change is common to the two books; each book registers it against its own order flow, which scales with depth, so the slope scales inversely with depth. This is why the law transfers across books, and why the thin book's slope is not the price move a trader would cause there. The evidence is reduced-form and at 10 seconds. Across stocks, Cont, Cucuringu and Zhang find that other stocks' OFI adds nothing to own multi-level OFI (87.85\% against 87.14\%). Between two maturities of one future the common component dominates, the setting in which Tomas, Mastromatteo and Benzaquen (2022) estimate cross-impact for E-mini maturities.
+
+\section{Consequences for trading}\label{sec:trade}
+
+\textit{Timing inside one contract.} A parent of $X$ contracts trades over $N$ five-minute blocks, $q_r$ contracts in block $r$ spread evenly over its 30 bars, with $R_r$ contracts left after block $r$ and block slope $\beta_r$. A child of $q_r/30$ contracts moves the price by $\beta_rq_r/30$ and pays half of that move on itself. The move is gone before the next child trades (transient impact), or it stays and is also paid by all that is still to be bought (permanent impact). Since $q(\tfrac q2+R)=\tfrac12\big((R+q)^2-R^2\big)$, the two costs are
+\begin{equation}\label{eq:cost}
+C^{0}=\sum_{r=1}^{N}30\cdot\tfrac12\beta_r\Big(\frac{q_r}{30}\Big)^{2}=\frac1{60}\sum_{r=1}^{N}\beta_rq_r^{2},\qquad
+C^{1}=\frac12\sum_{r=1}^{N}\beta_r\big(R_{r-1}^{2}-R_r^{2}\big),
+\end{equation}
+the temporary and permanent components of Almgren and Chriss (2001) taken one at a time; they bound the truth. The bars favour the permanent bound: in the front month and in ESU8 after the roll the slope of 300-second mid changes on 300-second OFI is 0.87 to 0.96 of the 10-second slope. A trader's own orders may be absorbed differently, so we report both.
+
+With a constant slope $C^{1}=\tfrac12\beta X^{2}$ for every schedule: only variation in the slope makes timing matter. Minimising $C^{0}$ subject to $\sum_rq_r=X$ with multiplier $\mu$ gives $\beta_rq_r=30\mu$, so $q_r^{*}\propto1/\beta_r$: trade more when the book is deep. The saving against equal blocks (TWAP) is $1-\mathrm{HM}/\mathrm{AM}$, with HM and AM the harmonic and arithmetic means of block slopes. We compare TWAP, a clock rule $q_r\propto\bar D_r^{\hat\lambda}$ from the training-day depth profile $\bar D_r$, a live rule that replaces the profile value of the current block by a forecast $\AD_{k-1}e^{\hat y_k}$, and an oracle with realised depth. The target is $y_k=\log\big(\frac1{30}\sum_{j=0}^{29}D_{k+j}\big)-\log\AD_{k-1}$. The predictors $\mathcal Z$, known at the bar open, are the logs of $D_{k-1}$, of its 60-second mean and of $\AD^{(10)}_{k-1}$, each relative to $\AD_{k-1}$, $QI_{k-1}$, $\log(1+|\OFI_{k-1}|)$, $\TI_{k-1}$, $RV_{k-1}$ and the minute of day. Ridge regression, $\hat\gamma=(\mathcal Z^{\top}\mathcal Z+\eta I)^{-1}\mathcal Z^{\top}y$, and boosted trees of depth 3, tuned on validation days ($\eta=1000$; 71 rounds), have skill $1-\mathrm{MSE}/\mathrm{MSE}_{\text{persistence}}$ of 0.277 and 0.319 there but 0.036 and 0.066 on hold-out days. Both then under-predict depth by about 8\%: their main predictor, the ten-level depth ratio, is lower on every hold-out day than on any day before. A shifted predictor, not functional form, limits both.
+
+A TWAP parent of 1\% of volume costs 0.0036 ticks per contract (0.0031 bp) under the transient bound (Table~\ref{tab:price}C). Under the permanent bound it costs at most 0.65 ticks (0.56 bp) over a half hour and 8.8 ticks (7.5 bp) over a session. The clock rule saves 0.13\% to 1.35\%, at most 0.025 ticks (0.021 bp). The live rule is below the clock in every case: at block starts its forecast expects depth to change by $-0.073$ log points, against $+0.011$ for the clock and the outcome. Even the oracle saves at most 4.51\%, or 0.23 ticks (0.20 bp), because $1-\mathrm{HM}/\mathrm{AM}$ is only 2.9\% within a half hour and 6.5\% within a session.
+
+\textit{Splitting across the two contracts.} A trader who reads the two slopes as two prices of one exposure would split the order. Let a share $w$ of a half-hour parent go to the back month, $\kappa=X/180$ be the child size per bar and $h_f,h_b$ the half-spreads. If a share $\ell$ of impact is local and the rest is paid at the front-month rate wherever the order trades, the transient cost is
+\begin{equation}\label{eq:gl}
+g_\ell(w)=(1-w)h_f+wh_b+\frac{\kappa}{2}\Big[(1-\ell)\beta_f+\ell\big(\beta_f(1-w)^{2}+\beta_bw^{2}\big)\Big].
+\end{equation}
+In the separable benchmark, $\ell=1$, $g_1$ is convex and $g_1'(w)=h_b-h_f-\kappa\beta_f(1-w)+\kappa\beta_bw=0$ on $[0,1]$ gives
+\begin{equation}\label{eq:split}
+w^{*}=\min\Big\{1,\ \max\Big\{0,\ \frac{\kappa\beta_f-(h_b-h_f)}{\kappa(\beta_f+\beta_b)}\Big\}\Big\},\qquad
+S_\ell(w)=g_\ell(0)-g_\ell(w)=\ell\,\frac{\kappa}{2}\Big[\beta_f-\beta_f(1-w)^{2}-\beta_bw^{2}\Big]-w\,(h_b-h_f).
+\end{equation}
+The corner condition is $\kappa\beta_f>h_b-h_f$: the back month is used only if the impact saved in the front month exceeds the extra spread. With equal spreads $w^{*}=\beta_f/(\beta_f+\beta_b)$, the back month's share of depth raised to $\lambda$. The LAW schedule evaluates $w^{*}$ at $\hat c\,\AD_{k-1}^{-\hat\lambda}$ and $h_{k-1}$ of each contract when the window opens; $S_\ell$ uses realised half-spreads and each window's $\hat\beta_i$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig5}
+\caption{The split and its value. \emph{Left:} share of a parent of 10\% of half-hour volume sent to the back month by \eqref{eq:split}, from lagged depth and spread (LAW) or realised slopes and spreads (ORACLE). \emph{Right:} LAW saving against front only after the roll, in 0.001 ticks per contract: at a 30\% parent, 38.6 in the separable benchmark (dashed), 3.9 with the measured local share, $-1.4$ under common impact.}\label{fig:split}
+\end{figure}
+
+After the roll LAW sends about a third of a parent of 5\% to 20\% of half-hour volume to ESU8 (Figure~\ref{fig:split}). In the separable benchmark it saves 25.4\% to 32.1\% of front-only transient impact (Table~\ref{tab:price}B). With the measured local share the saving is $-2.0\%$ to $+2.8\%$, and at most 3.1\% for the best split chosen with hindsight. With common impact the split only pays the extra spread, and with the own and cross coefficients of the joint regressions taken at face value it costs 12.2\% to 16.0\%. A parent of 1\% loses under every rule, and before the roll, where $\hat\ell=0$, the best split is to send nothing. Even in the benchmark the saving is small: 0.0050 to 0.0252 ticks per contract, or USD 272 to 5,497 on parents of USD 0.64 to 2.54 billion. The permanent bound on front-only impact is 3.0 to 12.1 bp, which a split lowers only if persistent impact is local; our test covers 10 seconds only. The thin-book children also exceed the displayed ask queue at 6.1\% to 18.0\% of bar opens, and ESU8 exposure must be rolled within days. The decision the analysis supports is to stay in the front month, on TWAP or the clock.
+
+\section{Conclusion}
+
+The depth law passes a test that time-series estimates cannot provide. Across two books in the same half hour the slope scales with depth with an elasticity of 0.87, in line with the clock-adjusted time-series estimates, and two parameters fitted on deep days predict it in both thin books. The same contrast shows the mechanism. The price change is common to the two books, and the slope measures how much of a book's own order flow accompanies it: book accounting, not a local price. Rules that read it as a price fail. Timing is worth at most 0.025 ticks per contract because impact varies little across blocks. A split is worth $-16\%$ to $+3\%$ of transient impact, not 25\% to 32\%, because impact is common. The results confirm CKS on a futures contract, agree with Jin et al.\ that the elasticity is below one and qualify the fit of level-ranked multi-level OFI.
+
+The limits are those of one roll: 19 days, 13 with two books, and five to eight day clusters per test. The slopes are reduced forms on average order flow at 10 seconds: they do not separate own from cross impact, and a trader's own orders may be absorbed differently. The one-tick filter removes much of the thinnest book, costs are linear with fills at the touch, and the calendar-spread book is not observed. Data extensions are other rolls, other pairs with one underlying and responses to isolated aggressive orders. Modelling extensions are a propagator with decaying, queue-dependent impact between the two bounds, multi-level OFI on fixed prices instead of ranks, and a router that uses the basis or trades the calendar spread.
+
+\begin{thebibliography}{}
+\bibitem{ac} Almgren, R. and Chriss, N. (2001). Optimal execution of portfolio transactions. \emph{Journal of Risk}, 3(2), 5--39.
+\bibitem{ccz} Cont, R., Cucuringu, M. and Zhang, C. (2023). Cross-impact of order flow imbalance in equity markets. \emph{Quantitative Finance}, 23(10), 1373--1393.
+\bibitem{cks} Cont, R., Kukanov, A. and Stoikov, S. (2014). The price impact of order book events. \emph{Journal of Financial Econometrics}, 12(1), 47--88. Preprint: arXiv:1011.6402.
+\bibitem{hpl} Hyun, C., Park, J. and Lee, K. (2016). The effect of limit order flows at the best quotes on price changes. \emph{Risk and Decision Analysis}, 6(1), 23--36.
+\bibitem{jkly} Jin, M., Kearney, F., Li, Y. and Yang, Y. C. (2023). Order book price impact in the Chinese soybean futures market. \emph{International Journal of Finance \& Economics}, 28(1), 606--625.
+\bibitem{kyle} Kyle, A. S. (1985). Continuous auctions and insider trading. \emph{Econometrica}, 53(6), 1315--1335.
+\bibitem{tak} Takahashi, M. (2025). Returns and order flow imbalances: intraday dynamics and macroeconomic news effects. Working paper, arXiv:2508.06788.
+\bibitem{tmb} Tomas, M., Mastromatteo, I. and Benzaquen, M. (2022). How to build a cross-impact model from first principles: theoretical requirements and empirical results. \emph{Quantitative Finance}, 22(6), 1017--1036.
+\bibitem{xgh} Xu, K., Gould, M. D. and Howison, S. D. (2019). Multi-level order-flow imbalance in a limit order book. \emph{Market Microstructure and Liquidity}, 4(3--4), 1950011.
+\end{thebibliography}
+
+\end{document}
