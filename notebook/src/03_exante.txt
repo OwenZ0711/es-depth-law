@@ -11,36 +11,47 @@ $$\hat c(\lambda)=\frac{\sum_k\big(x_k(\lambda)-\bar x\big)\big(\Delta P_k-\over
 
 searched on a grid of step 0.02. This is profile least squares, which is maximum likelihood under Gaussian errors. Standard errors come from a bootstrap that resamples whole half-hour windows (500 draws), so serial dependence inside a window is preserved.
 
+**Which movements in depth identify $\lambda$?** The estimator can be run with any measure of depth in place of $AD_{k-1}$. Panel A of Table 3b does this for depth lagged over 10, 60 and 300 seconds, for the depth of the bar itself, and for the half-hour window average used in section 7. If the ex-ante elasticity differed from the window-level one only because lagged depth is a noisy measure of current depth, the bar's own depth should give a higher $\lambda$ than lagged depth.
+
 **Test (forecast encompassing).** Let the fitted ex-ante slope be $\hat\beta_{k|k-1}=\hat c\,AD_{k-1}^{-\hat\lambda}$. If it is the correct conditional slope, then $E[\Delta P_k\mid \mathrm{OFI}_k,\mathcal F_{k-1}]=\alpha+\hat\beta_{k|k-1}\mathrm{OFI}_k$. We nest this in
 
 $$\Delta P_k=\alpha+\phi\,\big(\hat\beta_{k|k-1}\mathrm{OFI}_k\big)+\psi\,\mathrm{OFI}_k+e_k$$
 
-and test $H_0:(\phi,\psi)=(1,0)$ with a Wald statistic, $W=(\hat\theta-\theta_0)^\top\hat V^{-1}(\hat\theta-\theta_0)\sim\chi^2_2$, with $\hat V$ clustered by half-hour window. $\phi<1$ with $\psi>0$ would mean depth matters less than the law says. We also report out-of-sample $R^2=1-\mathrm{SSE}/\mathrm{SST}$, with SST taken around the training mean, for the depth law and for a constant-slope model $\Delta P_k=a+b\,\mathrm{OFI}_k$ fitted on the same training days.
+and test $H_0:(\phi,\psi)=(1,0)$ with a Wald statistic, $W=(\hat\theta-\theta_0)^\top\hat V^{-1}(\hat\theta-\theta_0)\sim\chi^2_2$, with $\hat V$ clustered by half-hour window and, as a check, by day. $\phi<1$ with $\psi>0$ would mean depth matters less than the law says. We also report $R^2=1-\mathrm{SSE}/\mathrm{SST}$, with SST taken around the training mean, for the depth law and for the benchmarks described below. In every set the law is given each bar's own order flow; only the slope is ex ante.
 
-**Evaluation sets.** (i) hold-out front month, in regime; (ii) the back month after the roll, ESU8, a thin book that lies after the training period; (iii) the back month before the roll, ESZ8, a far thinner book on the training dates. No parameter is re-estimated on any of them.
+**Evaluation sets.** They use every valid bar (the window rule of section 6 does not apply to bar-level tests), and no parameter is re-estimated on any of them:
+1. hold-out front month (out of sample);
+2. ESU8 after roll (out of sample and out of regime);
+3. ESZ8 before roll (out of regime, training dates). This set is not out of sample in time and is never called that; a leave-one-day-out refit shows how little the shared dates matter.
 
 #%% py
 LAM = np.round(np.arange(0, 2.0001, 0.02), 2)
 
-def law_stats(df):
-    """Per-window sufficient statistics of (x(lambda), dP) for every lambda on the grid."""
+def law_stats(df, depth=None):
+    """Per-window sufficient statistics of (x(lambda), dP) for every lambda on the grid. Depth defaults to the lagged 300-second depth."""
+    dep = df.ad.values if depth is None else np.asarray(depth, float)
     code = pd.factorize(df.wid)[0]; nW = code.max() + 1; y = df.dP.values
-    X = df.ofi1.values[:, None] * df.ad.values[:, None] ** (-LAM[None, :])
+    X = df.ofi1.values[:, None] * dep[:, None] ** (-LAM[None, :])
     S = {k: np.zeros((nW, len(LAM))) for k in ('x', 'xx', 'xy')}
     np.add.at(S['x'], code, X); np.add.at(S['xx'], code, X * X); np.add.at(S['xy'], code, X * y[:, None])
     S.update(n=np.bincount(code, minlength=nW).astype(float), y=np.bincount(code, weights=y, minlength=nW), yy=np.bincount(code, weights=y * y, minlength=nW))
     return S
 
-def law_fit(S, w=None):
-    """Profile least squares: returns (lambda, c, alpha, R2, SSR curve). w are bootstrap window weights."""
+def law_curve(S, w=None):
+    """Concentrated fit for every lambda on the grid: c(lambda), alpha(lambda), SSR(lambda) and the total sum of squares. w are window weights."""
     w = np.ones(len(S['n'])) if w is None else w
     n, sy, syy = w @ S['n'], w @ S['y'], w @ S['yy']; sx, sxx, sxy = w @ S['x'], w @ S['xx'], w @ S['xy']
-    vx = sxx - sx ** 2 / n; c = (sxy - sx * sy / n) / vx; ssr = (syy - sy ** 2 / n) - c ** 2 * vx; j = int(np.argmin(ssr))
-    return LAM[j], c[j], (sy - c[j] * sx[j]) / n, 1 - ssr[j] / (syy - sy ** 2 / n), ssr
+    vx = sxx - sx ** 2 / n; c = (sxy - sx * sy / n) / vx; sst = syy - sy ** 2 / n
+    return c, (sy - c * sx) / n, sst - c ** 2 * vx, sst
+
+def law_fit(S, w=None):
+    """Profile least squares: (lambda, c, alpha, R2)."""
+    c, a, ssr, sst = law_curve(S, w); j = int(np.argmin(ssr))
+    return LAM[j], c[j], a[j], 1 - ssr[j] / sst
 
 TR = bars[(bars.role == 'front') & (bars.split == 'train') & bars.valid]
-S = law_stats(TR); LAMBDA, C, ALPHA, R2_TR, SSR = law_fit(S)
-nW = len(S['n']); boot = np.array([law_fit(S, rng.multinomial(nW, np.ones(nW) / nW))[:2] for _ in range(500)])
+S = law_stats(TR); LAMBDA, C, ALPHA, R2_TR = law_fit(S)
+nW = len(S['n']); DRAWS = [rng.multinomial(nW, np.ones(nW) / nW) for _ in range(500)]; boot = np.array([law_fit(S, w)[:2] for w in DRAWS])
 const = sm.OLS(TR.dP, sm.add_constant(TR.ofi1)).fit(); A_CONST, B_CONST = const.params['const'], const.params['ofi1']
 YBAR = TR.dP.mean()
 print(f'Ex-ante depth law, fitted on {len(TR):,} training bars in {nW} windows:')
@@ -48,77 +59,158 @@ print(f'  lambda = {LAMBDA:.2f}  (bootstrap s.e. {boot[:, 0].std():.3f}, 95% int
 print(f'  c      = {C:.3f}  (bootstrap s.e. {boot[:, 1].std():.3f});  slope at a depth of 150 = {1000 * C * 150 ** -LAMBDA:.2f} ticks per 1,000 contracts')
 print(f'  in-sample R2 = {R2_TR:.3f}  against {const.rsquared:.3f} for a constant slope of {1000 * B_CONST:.2f} ticks per 1,000')
 
+# the same estimator with other measures of depth: which movements in depth identify lambda?
+MEAS = {'lagged 300 s, AD(k-1): the law': TR.ad.values, 'lagged 60 s': TR.d60.values, 'lagged 10 s, D(k-1)': TR.d10.values,
+        'same bar, D(k)': TR.dep1.values, 'half-hour window average, AD_i': TR.groupby('wid').dep1.transform('mean').values}
+rows, BL = {}, {}
+for name, dep in MEAS.items():
+    Sm = law_stats(TR, dep); lam_, c_, _, r2_ = law_fit(Sm); BL[name] = np.array([law_fit(Sm, w)[0] for w in DRAWS])
+    rows[name] = dict(lam=lam_, boot_se=BL[name].std(), ci_low=np.percentile(BL[name], 2.5), ci_high=np.percentile(BL[name], 97.5), c=c_, R2_in_sample=r2_)
+show(pd.DataFrame(rows).T, 'Table 3b, panel A. Profile-least-squares elasticity on training bars, by the measure of depth that scales OFI (same 500 bootstrap draws in every row)',
+     {'lam': '{:.2f}', 'ci_low': '{:.2f}', 'ci_high': '{:.2f}'})
+base = BL['lagged 300 s, AD(k-1): the law']
+for name in ['same bar, D(k)', 'half-hour window average, AD_i']:
+    dd = BL[name] - base; print(f'Paired bootstrap difference in lambda, {name} minus lagged 300 s: {dd.mean():+.2f} (95% interval {np.percentile(dd, 2.5):+.2f} to {np.percentile(dd, 97.5):+.2f})')
+
 #%% md
-**Benchmarks.** Two models with no live depth information are fitted on the same training days: a constant slope, $\Delta P_k=a+b\,\mathrm{OFI}_k$, and a time-of-day slope, where $b$ is the training-day average of $\hat\beta_i$ for that half hour. The second one asks whether live depth beats a clock.
+**Reading Table 3b, panel A.** With depth lagged over 300 seconds the elasticity is 0.80 (bootstrap 95% interval 0.71 to 0.88), below the 0.921 of the window-level second stage on the same training days (Table 3a). The lag is not the reason. The bar's own depth gives a lower value, 0.74, not a higher one (difference −0.07, 95% interval −0.14 to 0.00). What matters is the horizon over which depth is averaged: 0.66 with 10 seconds, 0.74 with 60 seconds, 0.80 with 300 seconds and 0.94 with the half-hour average, which is 0.14 above the 300-second value (95% interval 0.08 to 0.20). Short-lived movements in best-level depth move impact less than proportionally; slow ones move it almost one for one. The training fit barely separates these values: in-sample $R^2$ is between 0.862 and 0.886 in all five rows. Inside the deep book $\lambda$ is therefore weakly identified, and it is the thin books that pin it down (the $R^2$ by $\lambda$ printed under panel C).
+
+**Benchmarks.** Two models with no live depth information are fitted on the same training days: a constant slope, $\Delta P_k=a+b\,\mathrm{OFI}_k$, and a time-of-day slope, where $b$ is the training-day average of $\hat\beta_i$ for that half hour. The second one asks whether live depth beats a clock. Three further comparisons bracket the law from the other side. Gradient-boosted trees (depth 3) for $\Delta P_k$ given $(\mathrm{OFI}_k, AD_{k-1})$, fitted on the same training bars: a flexible model that sees the same two inputs as the law but imposes no functional form. The slope $\hat\beta_{i-1}$ estimated in the same contract in the previous half hour: a depth-blind slope that, unlike the law, is allowed to learn from the evaluation set itself. And, as a ceiling for any model with one slope per half hour, each half hour's own fitted line, estimated in sample on that window.
+
+**Inference.** The calibration test is reported with standard errors clustered by half-hour window and by day. The day-clustered version uses the $F$ distribution with (days − 1) denominator degrees of freedom; with four to eight days per set it is indicative only. Before the roll the ESZ8 set is also split into the first and second half of the training days, because the book is a different object in the two halves (Table 1b).
 
 #%% py
-def r2_oos(y, yhat): return 1 - ((y - yhat) ** 2).sum() / ((y - YBAR) ** 2).sum()
-TODB = FW[FW.split == 'train'].groupby(FW.win.dt.strftime('%H%M')).beta.mean()
+def r2_eval(y, yhat, ybar=None): return 1 - ((y - yhat) ** 2).sum() / ((y - (YBAR if ybar is None else ybar)) ** 2).sum()
+TODB = FW[FW.split == 'train'].groupby('hh').beta.mean()                                   # time-of-day slope: training-day mean by half hour
+TREE = HistGradientBoostingRegressor(max_depth=3, learning_rate=0.06, max_iter=300, early_stopping=False, random_state=0).fit(TR[['ofi1', 'ad']].values, TR.dP.values)
+WB = W.sort_values(['sym', 'date', 'win']); WB = WB.assign(prev=WB.groupby(['sym', 'date']).beta.shift(1).where(WB.groupby(['sym', 'date']).win.diff() == pd.Timedelta('30min')))
+PREVB = WB.set_index('wid').prev                                                            # the same contract's slope in the previous half hour
 
 def calibrate(df):
     pred = C * df.ad ** (-LAMBDA) * df.ofi1
     X = sm.add_constant(pd.DataFrame({'pred': pred, 'ofi': df.ofi1 / 1000}))
     m = sm.OLS(df.dP, X).fit(cov_type='cluster', cov_kwds={'groups': pd.factorize(df.wid)[0]})
-    wt = m.wald_test('pred = 1, ofi = 0', scalar=True)
-    return dict(bars=len(df), windows=df.wid.nunique(), depth=df.ad.mean(), phi=m.params['pred'], phi_se=m.bse['pred'], psi=m.params['ofi'], psi_se=m.bse['ofi'],
-                wald_p=float(wt.pvalue), R2_depth_law=r2_oos(df.dP, ALPHA + pred), R2_const_slope=r2_oos(df.dP, A_CONST + B_CONST * df.ofi1),
-                R2_tod_slope=r2_oos(df.dP, A_CONST + df.win.dt.strftime('%H%M').map(TODB).values * df.ofi1))
+    md = sm.OLS(df.dP, X).fit(cov_type='cluster', cov_kwds={'groups': pd.factorize(df.date)[0]}, use_t=True)
+    return dict(bars=len(df), windows=df.wid.nunique(), days=df.date.nunique(), depth=df.ad.mean(), phi=m.params['pred'], phi_se=m.bse['pred'], phi_se_day=md.bse['pred'],
+                psi=m.params['ofi'], psi_se=m.bse['ofi'], psi_se_day=md.bse['ofi'], wald_p=lin_test(m, 'pred = 1, ofi = 0')[1],
+                wald_p_day=lin_test(md, 'pred = 1, ofi = 0')[1])
 
-V = bars[bars.valid]
-SETS = {'Training (in sample)': TR, 'Hold-out front month (in regime)': V[(V.role == 'front') & (V.split == 'test')],
-        'Back month after roll, ESU8 (out of regime)': V[V.role == 'back_post'], 'Back month before roll, ESZ8 (out of regime)': V[V.role == 'back_pre']}
-t3 = pd.DataFrame({k: calibrate(d) for k, d in SETS.items()}).T
-show(t3, 'Table 3b. Ex-ante depth law fitted on training days: calibration test (psi per 1,000 contracts) and out-of-sample R2 by evaluation set',
-     {'bars': '{:,.0f}', 'windows': '{:.0f}', 'depth': '{:.0f}', 'wald_p': '{:.4f}'})
+def fit_table(df):
+    pred = ALPHA + C * df.ad ** (-LAMBDA) * df.ofi1; pb = df.wid.map(PREVB); ok = pb.notna().values
+    own = sum(((g.dP - g.dP.mean()) ** 2).sum() * (1 - np.nan_to_num(slope(g.ofi1, g.dP)[2])) for _, g in df.groupby('wid'))      # SSE when every window gets its own fitted line
+    return dict(bars=len(df), depth_law=r2_eval(df.dP, pred), const_slope=r2_eval(df.dP, A_CONST + B_CONST * df.ofi1),
+                tod_slope=r2_eval(df.dP, A_CONST + df.win.dt.strftime('%H%M').map(TODB).values * df.ofi1), trees=r2_eval(df.dP.values, TREE.predict(df[['ofi1', 'ad']].values)),
+                own_window_line=1 - own / ((df.dP - YBAR) ** 2).sum(),
+                bars_with_prev=ok.sum(), depth_law_same_bars=r2_eval(df.dP[ok], pred[ok]), prev_half_hour_slope=r2_eval(df.dP[ok], A_CONST + pb[ok] * df.ofi1[ok]))
+
+V = bars[bars.valid]; ZPRE = V[V.role == 'back_pre']
+SETS = {'Training (in sample)': TR, 'Hold-out front month (out of sample)': V[(V.role == 'front') & (V.split == 'test')],
+        'ESU8 after roll (out of sample and out of regime)': V[V.role == 'back_post'], 'ESZ8 before roll (out of regime, training dates)': ZPRE}
+SUBS = {**SETS, '  ESZ8 before roll, ' + PRE_EARLY_LAB: ZPRE[ZPRE.date < PRE_LATE], '  ESZ8 before roll, ' + PRE_LATE_LAB: ZPRE[ZPRE.date >= PRE_LATE]}
+t3 = pd.DataFrame({k: calibrate(d) for k, d in SUBS.items()}).T
+show(t3, 'Table 3b, panel B. Calibration of the ex-ante law fitted on training days, by evaluation set (psi per 1,000 contracts; s.e. and Wald p-value clustered by window, then by day)',
+     {'bars': '{:,.0f}', 'windows': '{:.0f}', 'days': '{:.0f}', 'depth': '{:.0f}', 'wald_p': '{:.4f}', 'wald_p_day': '{:.4f}'})
+t3r = pd.DataFrame({k: fit_table(d) for k, d in SUBS.items()}).T
+show(t3r, 'Table 3b, panel C. R2 by model and evaluation set (SST around the training mean); the last three columns use the bars that have a slope from the previous half hour',
+     {'bars': '{:,.0f}', 'bars_with_prev': '{:,.0f}'})
+
+# three robustness checks on the law itself
+c_g, a_g, ssr_g, sst_g = law_curve(S)
+print('R2 of the law when lambda is fixed and c is re-fitted on training bars (training / hold-out / ESU8 after roll / ESZ8 before roll):')
+for lam_ in [0.6, LAMBDA, 1.0]:
+    j = int(np.argmin(np.abs(LAM - lam_))); print(f'  lambda = {LAM[j]:.2f}:  ' + ' / '.join(f'{r2_eval(d.dP, a_g[j] + c_g[j] * d.ad ** (-LAM[j]) * d.ofi1):.3f}' for d in SETS.values()))
+wday = TR.drop_duplicates('wid').date.values; sse = 0.0; lams = []
+for dday, g in ZPRE.groupby('date'):
+    lam_, c_, a_, _ = law_fit(S, (wday != dday).astype(float)); lams.append(lam_); sse += ((g.dP - a_ - c_ * g.ad ** (-lam_) * g.ofi1) ** 2).sum()
+print(f"ESZ8 before roll with the law refitted without the evaluated day: R2 = {1 - sse / ((ZPRE.dP - YBAR) ** 2).sum():.3f} (lambda between {min(lams):.2f} and {max(lams):.2f}), against {t3r.depth_law.iloc[3]:.3f} with all training days")
+prev_days = FRONT_PREV.index[FRONT_PREV == 'ESU8']; TRP = V[(V.sym == 'ESU8') & V.date.isin(prev_days)]; lam_, c_, a_, _ = law_fit(law_stats(TRP)); cp = sm.OLS(TRP.dP, sm.add_constant(TRP.ofi1)).fit(); H = SETS['Hold-out front month (out of sample)']
+print(f"Front month labelled by the previous day's volume ({len(prev_days)} training days instead of {len(TRAIN_DAYS)}): lambda = {lam_:.2f}, c = {c_:.3f}; "
+      f"hold-out R2 = {r2_eval(H.dP, a_ + c_ * H.ad ** (-lam_) * H.ofi1, TRP.dP.mean()):.3f} for the law and {r2_eval(H.dP, cp.params['const'] + cp.params['ofi1'] * H.ofi1, TRP.dP.mean()):.3f} for a constant slope")
+print(f'Share of bars with lagged depth outside the training range ({TR.ad.min():.0f} to {TR.ad.max():.0f} contracts): ' + ', '.join(k.split(' (')[0] + f' {((d.ad < TR.ad.min()) | (d.ad > TR.ad.max())).mean():.0%}' for k, d in list(SETS.items())[1:]))
 
 #%% md
-**Do deeper book levels add information?** Xu, Gould and Howison (2019) and Cont, Cucuringu and Zhang (2023) report large gains from multi-level OFI. Following the latter, the depth-scaled imbalances $x^m_k=\mathrm{OFI}^m_k/AD^{(10)}_{k-1}$, $m=1..10$, are collapsed with the first principal component $w_1$ estimated on training bars,
+**Reading Table 3b, panel C (fit).** With training-day parameters and lagged depth the law explains 85% of 10-second price changes on hold-out days (0.851), 0.747 in ESU8 after the roll and 0.741 in ESZ8 before it.
+- *Against a clock.* The time-of-day slope reaches 0.758 on hold-out days. Live depth beats the clock by 9 points there, not by the 21 points that separate the law from a constant slope (0.639). In the thin books the clock and the constant slope are both deep-book slopes applied to a book with a fraction of the depth, and both fail: about 0.59 after the roll and 0.20 before it.
+- *Against a flexible model.* Boosted trees given the same two inputs match the law in sample (0.869 against 0.868) and come close to it where depth stays inside the training range (0.844 on hold-out days). They fall behind where it does not: 0.684 after the roll and 0.240 before it, where 51% and 98% of bars have lagged depth outside the range seen in training. The two-parameter law extrapolates and the trees do not.
+- *Against a slope learned in the thin book.* A depth-blind slope re-estimated in the same contract every half hour does far better than the transplanted benchmarks: 0.697 after the roll and 0.692 before it, against 0.735 and 0.732 for the law on the same bars. The law uses no data from the thin book and still does slightly better than a slope fitted there half an hour earlier.
+- *Against the ceiling.* Giving every half hour its own fitted line, in sample, yields 0.850 on hold-out days, 0.758 after the roll and 0.814 before it. The law matches that ceiling in the deep book (0.851 against 0.850), which it can do because its slope varies from bar to bar inside the half hour. It is 1 point below the ceiling after the roll and 7 points below it before the roll.
+
+**Reading Table 3b, panel B (calibration).** Exact calibration is rejected on hold-out days under both clusterings ($p=0.0002$ and $0.0003$). There $\hat\phi=1.21$ with $\hat\psi=-0.33$: the realised slope falls with depth somewhat faster than the law predicts. It is not rejected in ESU8 after the roll ($p=0.28$ and $0.23$). In ESZ8 before the roll it is rejected with window clusters ($p=0.0005$) but not with day clusters ($p=0.15$), and the rejection comes from the first half of the period. On 4-7 Sep, at an average depth of 8 contracts, $\hat\phi=1.50$ and the law's $R^2$ is 0.668; on 10-13 Sep, at a depth of 27, $\hat\phi=0.99$, calibration is not rejected ($p=0.24$ and $0.81$) and $R^2$ is 0.811. With four to eight days per set the day-clustered tests are indicative only.
+
+**Three checks (printed under panel C).** (a) The elasticity matters out of regime. Fixing $\lambda$ at 0.6 or at the stylised 1.0 and refitting $c$ leaves the training fit unchanged (0.867 against 0.868) but lowers $R^2$ in ESZ8 before the roll from 0.741 to 0.59. (b) ESZ8 before the roll lies on the training dates. Refitting the law without the evaluated day changes its $R^2$ from 0.741 to 0.739. (c) The front-month label is ex post. Labelling by the previous day's volume moves 14 Sep into the training days and gives $\hat\lambda=0.84$, $\hat c=0.130$ and a hold-out $R^2$ of 0.852 against 0.620 for a constant slope, so the main result does not rest on the label.
+
+**Do deeper book levels add information?** Xu, Gould and Howison (2019) and Cont, Cucuringu and Zhang (2023) report large gains from multi-level OFI. Following the latter, the imbalances at levels $m=1..10$ are divided by average depth over the ten levels (we use its lagged value, so the regressor stays ex ante), $x^m_k=\mathrm{OFI}^m_k/AD^{(10)}_{k-1}$, and collapsed with the first principal component $w_1$ estimated on training bars,
 
 $$\mathrm{OFI}^I_k=\frac{w_1^\top x_k}{\lVert w_1\rVert_1},$$
 
-and $\Delta P_k=a_I+b_I\,\mathrm{OFI}^I_k$ is fitted on training bars.
+and $\Delta P_k=a_I+b_I\,\mathrm{OFI}^I_k$ is fitted on training bars. Xu, Gould and Howison instead regress the price change on the level series jointly, and we report that multiple regression too.
 
-There is a catch in a one-tick market. Levels are indexed by their *rank*, so when the best price moves one tick every rank shifts to a new price and each of the ten levels records its whole queue as order flow. Level-ranked multi-level OFI then counts price moves almost by construction. To separate information from this mechanical shift we also build every series from **price-preserving events only** (events that leave both best prices unchanged), for which rank and price coincide.
+There is a catch in a one-tick market. Levels are indexed by their *rank*, so when the best price moves one tick every rank shifts to a new price; Xu, Gould and Howison point this out when they define the measure. The consequence for the regression is that each of ranks 2 to 10 then records as order flow a whole queue that was neither traded nor cancelled, so level-ranked multi-level OFI counts price moves almost by construction. This carries to deeper levels the caveat that CKS attach to the best level, where OFI includes the very events that change the price. We do two things about it. First, we isolate the suspect component, the flow that levels 2 to 10 record at price-changing events, and ask how much of the price change it explains by itself. Second, we rebuild every series from **price-preserving events only** (events that leave both best prices unchanged). For those events rank and price coincide as long as the book has no gaps, as in the front month. In a book with gaps, such as ESZ8 before the roll, a price level appearing or emptying behind the best quotes can still shift the ranks below it.
+
+**Scaling.** The best-level series is scaled as in the law, by $AD_{k-1}^{-\hat\lambda}$, so its first row reproduces Table 3b. The ten-level series keep the ten-level scaling of Cont, Cucuringu and Zhang. Ten-level depth is 2.6 times best-level depth in the front month but 7.9 times in ESZ8 before the roll (printed under Table 2), so the choice of scaling matters in the thin book. Panel B therefore repeats the comparison with one common scaling for every series, first best-level depth and then ten-level depth.
 
 #%% py
-def pc1(df, cols):
-    X = df[cols].values / df.adM.values[:, None]; ev, evec = np.linalg.eigh(np.cov(X, rowvar=False)); w = evec[:, -1] * np.sign(evec[:, -1].sum())
-    return w, ev[-1] / ev.sum()
-W_ALL, SH_ALL = pc1(TR, OCOLS); W_NPC, SH_NPC = pc1(TR, NCOLS)
-REG = {'best level, all events': lambda d: d.o1.values / d.adM.values,
-       'ten levels integrated, all events': lambda d: (d[OCOLS].values / d.adM.values[:, None]) @ W_ALL / np.abs(W_ALL).sum(),
-       'best level, price-preserving events': lambda d: d.n1.values / d.adM.values,
-       'ten levels integrated, price-preserving events': lambda d: (d[NCOLS].values / d.adM.values[:, None]) @ W_NPC / np.abs(W_NPC).sum()}
-rows = {}
-for name, f in REG.items():
-    m = sm.OLS(TR.dP.values, sm.add_constant(f(TR))).fit()
-    rows[name] = {k: r2_oos(d.dP.values, m.params[0] + m.params[1] * f(d)) for k, d in SETS.items()}
-t3c = pd.DataFrame(rows).T
-show(t3c, 'Table 3c. Out-of-sample R2 of depth-scaled OFI regressions fitted on training days, by regressor and evaluation set')
-print(f'First principal component share (training): all events {SH_ALL:.1%}, price-preserving events {SH_NPC:.1%}')
+def pc1(X):
+    """First principal component of the columns of X, normalised to unit L1 norm, and its share of the variance."""
+    ev, evec = np.linalg.eigh(np.cov(X, rowvar=False)); w = evec[:, -1] * np.sign(evec[:, -1].sum()); return w / np.abs(w).sum(), ev[-1] / ev.sum()
+s_law = lambda d: d.ad.values ** (-LAMBDA)                       # the law's scaling: lagged best-level depth to the fitted elasticity
+s_ten = lambda d: 1 / d.adM.values                               # Cont, Cucuringu and Zhang: lagged average depth over ten levels
+def X_all(d, sc): return d[OCOLS].values * sc(d)[:, None]
+def X_npc(d, sc): return d[NCOLS].values * sc(d)[:, None]
+W_ALL, SH_ALL = pc1(X_all(TR, s_ten)); W_NPC, SH_NPC = pc1(X_npc(TR, s_ten))
+REG = {'best level, all events (the law of Table 3b)': lambda d: d.o1.values * s_law(d),
+       'ten levels, first principal component, all events': lambda d: X_all(d, s_ten) @ W_ALL,
+       'levels 2 to 10, price-changing events only': lambda d: (X_all(d, s_ten) - X_npc(d, s_ten))[:, 1:].sum(axis=1),
+       'best level, price-preserving events': lambda d: d.n1.values * s_law(d),
+       'ten levels, first principal component, price-preserving events': lambda d: X_npc(d, s_ten) @ W_NPC,
+       'ten levels, multiple regression, price-preserving events': lambda d: X_npc(d, s_ten)}
+
+def with_const(X): return np.column_stack([np.ones(len(X)), X])
+def by_set(f):
+    """Fit dP on the regressors f(.) on training bars and return the R2 on every evaluation set."""
+    m = sm.OLS(TR.dP.values, with_const(f(TR))).fit(); return {k: r2_eval(d.dP.values, with_const(f(d)) @ m.params) for k, d in SETS.items()}
+SHORT = dict(zip(SETS, ['training', 'hold-out front month', 'ESU8 after roll', 'ESZ8 before roll']))
+t3c = pd.DataFrame({name: by_set(f) for name, f in REG.items()}).T.rename(columns=SHORT)
+show(t3c, 'Table 3c, panel A. R2 of depth-scaled OFI regressions fitted on training days, by regressor and evaluation set (best level scaled by lagged best-level depth, ten-level series by lagged ten-level depth)')
+print(f'First principal component share (training): all events {SH_ALL:.1%}, price-preserving events {SH_NPC:.1%}; its weight on the best level: {W_ALL[0]:.2f} and {W_NPC[0]:.2f}')
+
+gain = {}
+for lab, sb, st in [('scaling of panel A', s_law, s_ten), ('every series scaled by best-level depth', s_law, s_law), ('every series scaled by ten-level depth', s_ten, s_ten)]:
+    wn = pc1(X_npc(TR, st))[0]; b0 = by_set(lambda d: d.n1.values * sb(d))
+    for est, f in [('first principal component', lambda d: X_npc(d, st) @ wn), ('multiple regression', lambda d: X_npc(d, st))]:
+        r = by_set(f); gain[est + '; ' + lab] = {k: 100 * (r[k] - b0[k]) for k in r}
+t3g = pd.DataFrame(gain).T.rename(columns=SHORT); t3g = t3g.loc[sorted(t3g.index, key=lambda r: r.split(';')[0])]        # group the rows by estimator, keep the order of the scalings
+show(t3g, 'Table 3c, panel B. Gain from levels 2 to 10 over the best level on price-preserving events, in points of R2, by estimator and scaling', default='{:+.1f}')
+print('Share of bars in which price-preserving flow at level 3 exceeds one average level of depth: ' + ', '.join(f'{SHORT[k]} {(d.n3.abs() > d.adM).mean():.1%}' for k, d in SETS.items()))
+
+#%% md
+**Reading Table 3c, panel A.** Integrated ten-level OFI built from all events reaches an $R^2$ of 0.98 in every set, against 0.741 to 0.868 for the best level. Nearly all of that is the rank shift. The flow that levels 2 to 10 record at price-changing events, with everything else removed, explains 0.977 to 0.988 of the price change by itself, and the first principal component of the all-events series puts a weight of only 0.06 on the best level. Restricted to price-preserving events, the best level explains 0.689 to 0.822, the ten-level principal component 0.720 to 0.847 and the multiple regression 0.738 to 0.888.
+
+**Reading Table 3c, panel B.** In the deep book the gain from levels 2 to 10 is modest and depends on how it is measured. On hold-out days it is −0.1 to +3.9 points of $R^2$ as one integrated series and +5.0 to +9.9 points as a multiple regression, across the three scalings. In the thinnest book the answer is not reliable. In ESZ8 before the roll the same comparison ranges from +3.3 to +16.9 points for the principal component and from −50.6 to +20.6 points for the multiple regression, depending only on which depth scales the series. Much of the apparent gain under ten-level scaling is the deeper levels repairing a mis-scaled best-level baseline, and the multiple regression does not transfer across regimes. In addition, price-preserving flow at level 3 exceeds a whole average level of depth in 15.3% of bars there, against 0.5% to 2.1% in the other sets. That is what rank shifts behind the best quotes would produce, so even the price-preserving series may not be clean in that book. The conclusion we draw is limited to the deep book: most of the 0.98 is mechanical, and ten levels add a few points of $R^2$ over the best level.
 
 #%% py
 # Figure 3: predicted against realised impact slope, by quintile of the predicted slope
 fig, ax = plt.subplots(1, 2, figsize=(11, 4.3))
-style = {'Hold-out front month (in regime)': (ORANGE, True, 'ESZ8 hold-out, front month'), 'Back month after roll, ESU8 (out of regime)': (BLUE, False, 'ESU8 back month, after roll'),
-         'Back month before roll, ESZ8 (out of regime)': (ORANGE, False, 'ESZ8 back month, before roll')}
+style = {'Hold-out front month (out of sample)': (ORANGE, True, 'ESZ8 hold-out front month'), 'ESU8 after roll (out of sample and out of regime)': (BLUE, False, 'ESU8 back month, after roll'),
+         'ESZ8 before roll (out of regime, training dates)': (ORANGE, False, 'ESZ8 back month, before roll')}
 lo, hi = 1e9, 0
 for k, (col, filled, lab) in style.items():
     d = SETS[k].assign(bhat=lambda x: C * x.ad ** (-LAMBDA)); d['q'] = pd.qcut(d.bhat, 5, labels=False)
-    pts = d.groupby('q').apply(lambda g: pd.Series({'pred': 1000 * g.bhat.mean(), 'real': 1000 * slope(g.ofi1, g.dP)[0]}))
+    pts = pd.DataFrame([{'pred': 1000 * g.bhat.mean(), 'real': 1000 * slope(g.ofi1, g.dP)[0]} for _, g in d.groupby('q')])
     ax[0].plot(pts.pred, pts.real, color=col, lw=1.2, marker='o', ms=7, mfc=col if filled else 'white', mec=col, mew=1.4, label=lab, zorder=3)
     lo, hi = min(lo, pts.values.min()), max(hi, pts.values.max())
-ax[0].plot([lo * 0.8, hi * 1.2], [lo * 0.8, hi * 1.2], color=INK2, lw=1.2, ls=(0, (4, 3))); ax[0].set_xscale('log'); ax[0].set_yscale('log')
-ax[0].annotate('perfect calibration', xy=(hi * 0.45, hi * 0.45), xytext=(10, -14), textcoords='offset points', color=INK2, ha='left')
+ax[0].plot([lo * 0.8, hi * 1.2], [lo * 0.8, hi * 1.2], color=INK2, lw=1.2, ls=(0, (4, 3)), label='perfect calibration'); ax[0].set_xscale('log'); ax[0].set_yscale('log')
 ax[0].set_xlabel('predicted slope from lagged depth (ticks per 1,000)'); ax[0].set_ylabel('realised slope (ticks per 1,000)')
-ax[0].set_title('Slopes predicted from training-day parameters'); ax[0].legend(loc='upper left', fontsize=8.5)
-names = ['Hold-out front\n(in regime)', 'ESU8 back month\nafter roll', 'ESZ8 back month\nbefore roll']; keys = list(style)
-xb = np.arange(3); bw = 0.36
-b1 = ax[1].bar(xb - bw / 2 - 0.01, [t3.loc[k, 'R2_depth_law'] for k in keys], bw, color=BLUE, label='depth law (lagged depth)')
-b2 = ax[1].bar(xb + bw / 2 + 0.01, [max(t3.loc[k, 'R2_const_slope'], -0.5) for k in keys], bw, color=AQUA, label='constant slope')
-for b_, k_, col_ in [(b1, 'R2_depth_law', None), (b2, 'R2_const_slope', None)]:
-    for r_, k in zip(b_, keys): ax[1].annotate(f'{t3.loc[k, k_]:.2f}', xy=(r_.get_x() + r_.get_width() / 2, max(r_.get_height(), 0)), xytext=(0, 3), textcoords='offset points', ha='center', color=INK)
-ax[1].axhline(0, color='#bbbbbb', lw=0.8); ax[1].set_xticks(xb); ax[1].set_xticklabels(names); ax[1].set_ylabel('out-of-sample $R^2$'); ax[1].set_ylim(-0.55, 1.05)
-ax[1].set_title('Out-of-sample fit: depth law against a constant slope'); ax[1].legend(loc='lower left', fontsize=8.5); ax[1].grid(axis='x', visible=False)
-fig.suptitle('Figure 3. A depth law fitted on deep pre-roll days predicts impact in thin books it never saw', x=0.01, ha='left', fontsize=11, fontweight='bold')
+ax[0].set_title('Slopes predicted from training-day\nparameters, by quintile'); ax[0].legend(loc='upper left', fontsize=8.5)
+names = ['Hold-out\nfront month\n(out of sample)', 'ESU8 after roll\n(out of sample,\nout of regime)', 'ESZ8 before roll\n(out of regime,\ntraining dates)']; keys = list(style)
+xb = np.arange(3); bw = 0.26
+for j, (col_, k_, lab_) in enumerate([(BLUE, 'depth_law', 'depth law (lagged depth)'), (INK2, 'tod_slope', 'time-of-day slope'), (AQUA, 'const_slope', 'constant slope')]):
+    bars_ = ax[1].bar(xb + (j - 1) * (bw + 0.01), [t3r.loc[k, k_] for k in keys], bw, color=col_, label=lab_)
+    for r_, k in zip(bars_, keys): ax[1].annotate(f'{t3r.loc[k, k_]:.2f}', xy=(r_.get_x() + r_.get_width() / 2, max(r_.get_height(), 0)), xytext=(0, 3), textcoords='offset points', ha='center', color=INK, fontsize=8.5)
+ax[1].axhline(0, color='#bbbbbb', lw=0.8); ax[1].set_xticks(xb); ax[1].set_xticklabels(names, fontsize=8.5); ax[1].set_ylabel('$R^2$ (SST around the training mean)'); ax[1].set_ylim(0, 1.2); ax[1].set_yticks(np.arange(0, 1.01, 0.2))
+ax[1].set_title('Fit outside the fitting sample'); ax[1].legend(loc='upper right', fontsize=8.5, handlelength=1.2); ax[1].grid(False, axis='x')
+fig.suptitle('Figure 3. A depth law fitted on deep pre-roll days against realised impact on later days and in the two thin books', x=0.01, ha='left', fontsize=11, fontweight='bold')
 fig.tight_layout(rect=(0, 0, 1, 0.94)); plt.show()
+
+#%% md
+**Reading Figure 3.** *Left.* The bars of each evaluation set are sorted into quintiles of the slope predicted from lagged depth, and the realised slope in each quintile is plotted against the mean prediction. The fifteen points span more than an order of magnitude and stay close to the diagonal, with parameters estimated only on deep ESU8 days. Two departures are visible. On hold-out days the line is steeper than the diagonal, which is the calibration rejection of panel B. In ESZ8 before the roll the three highest quintiles lie above the diagonal: the law under-predicts impact in the thinnest states. *Right.* The law against the two depth-blind benchmarks fitted on the same days (panel C). The margin over the clock is 9 points in the deep book. It is 15 and 54 points in the two thin books, where a slope taken from the deep book is simply the wrong size.

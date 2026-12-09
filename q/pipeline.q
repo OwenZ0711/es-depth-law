@@ -13,12 +13,16 @@ ofi:{[bp;bs;ap;az]
 / One half-hour of one contract, computed where the data lives (server side).
 / Returns one row per 10-second bar: M-level OFI, the same restricted to non-price-changing events, event count,
 / book state at the bar open, depth averaged over ten 1-second as-of samples, and signed trade flow.
+/ Events are assigned to bars by `xbar`, so bar k holds the events with t_{k-1} <= time < t_k.
 / ofi: the function above (shipped as an argument); d: date; s: contract; M: book levels; a: chunk start
 chunk:{[ofi;d;s;M;a]
  b:a+0D00:30;
  / the 30 s before a seed the previous book state for the first event and the first as-of sample
  t:select time,bp:bprice,bs:bsize,ap:aprice,az:asize from book where date=d,sym=s,time within (a-0D00:00:30;b-1);
- if[0=count t;:()];
+ / a half hour with no book event at all would return no rows and shorten the day without notice, so stop
+ if[0=count t;'"no book event in the chunk or in the 30 s before it"];
+ / without a seed event the first as-of sample would fall back on a later event, so stop instead
+ if[a<=first t`time;'"no book event in the 30 s before the chunk start"];
  if[M<10;t:update bp:M#'bp,bs:M#'bs,ap:M#'ap,az:M#'az from t];
  t:update e:ofi[bp;bs;ap;az] from t;
  t:update npc:(bp[;0]=prev bp[;0])&ap[;0]=prev ap[;0] from t;
@@ -42,7 +46,9 @@ day:{[chunk;ofi;d;s;M] raze chunk[ofi;d;s;M] each d+13:00+0D00:30*til 14}
 volume:{[d] select vol:sum size*side in`BUY`SELL,unone:sum size*side=`NONE,ntr:count i by date,sym from trade where date=d,time>=d+13:30,time<d+20:00,not null price}
 
 / ## features
-/ Bar features, computed locally. Every lagged feature uses `prev`, so it is known at the bar open.
+/ Bar features, computed locally. Every lagged feature uses `prev`, so it is known at the bar open;
+/ spr and qi are read from the book state at the bar open itself.
+/ spr   : spread at the bar open, in ticks (the one-tick filter of the notebook uses this and nothing later)
 / dP    : mid-price change over the bar, in ticks (target, contemporaneous with OFI)
 / ad    : ex-ante L1 depth = mean depth over the 300 s before the bar opens (30 bars)
 / adM   : same for the M-level average depth;  d10,d60: 10 s and 60 s lagged depth
@@ -51,7 +57,7 @@ volume:{[d] select vol:sum size*side in`BUY`SELL,unone:sum size*side=`NONE,ntr:c
 / hsp   : ex-ante half-spread in ticks = mean over the 300 s before the bar opens
 features:{[t]
  t:update mid:.5*bid+ask,spr:(ask-bid)%.25,ofi1:ofi[;0] from t;
- t:update dP:(next[mid]-mid)%.25,nspr:next spr by date,sym from t;
+ t:update dP:(next[mid]-mid)%.25 by date,sym from t;
  t:update nlf:ofi1-ti from t;
  t:update ad:prev 30 mavg dep1,adM:prev 30 mavg depM,d10:prev dep1,d60:prev 6 mavg dep1,lofi:prev ofi1,lti:prev ti,rv:prev 30 msum dP*dP,hsp:prev 30 mavg .5*spr by date,sym from t;
  t:update qi:(b1-a1)%b1+a1,win:0D00:30 xbar time,tod:"i"$time.minute from t;

@@ -17,7 +17,7 @@ with heteroskedasticity-robust (White) standard errors, and then the second stag
 
 $$\beta_i=c\,AD_i^{-\lambda}e^{\nu_i}\;\Longrightarrow\;\log\hat\beta_i=\log c-\lambda\log AD_i+u_i ,$$
 
-by OLS with Newey-West standard errors, where $AD_i$ is the window's average best-level depth. We run the same first stage with trade imbalance $\mathrm{TI}_k$ and with non-price-changing flow $\mathrm{OFI}^{NPC}_k$ as regressors. Both regressions here are contemporaneous: they describe, they do not forecast.
+by OLS, where $AD_i$ is the window's average best-level depth over the same valid bars as the slope. Second-stage standard errors are Newey-West with five lags and, because windows of the same day share that day's conditions, also clustered by day. We run the same first stage with trade imbalance $\mathrm{TI}_k$ and with non-price-changing flow $\mathrm{OFI}^{NPC}_k$ as regressors. Both regressions here are contemporaneous: they describe, they do not forecast.
 
 **A check on the trade-imbalance fit.** If $\Delta P=\beta\,\mathrm{OFI}+\varepsilon$ with $\varepsilon$ uncorrelated with $\mathrm{TI}$, then $\mathrm{Cov}(\Delta P,\mathrm{TI})=\beta\,\mathrm{Cov}(\mathrm{OFI},\mathrm{TI})$ and so $R^2_{TI}=\rho^2_{\mathrm{OFI},\mathrm{TI}}\,R^2_{\mathrm{OFI}}$. Trades then explain prices only through their share of total order flow. We report the realised $R^2_{TI}$ next to this implied value.
 
@@ -29,62 +29,152 @@ def slope(x, y):
     b = (xd * yd).sum() / sxx; e = yd - b * xd
     return b, np.sqrt((xd * xd * e * e).sum()) / sxx, 1 - (e * e).sum() / syy
 
-def window_table(df):
+def window_table(df, min_back=MIN_BACK):
+    """One row per half-hour window that passes the window rule. Slope, fit and depth all use the window's valid bars."""
     rows = []
     for wid, g in df.groupby('wid', sort=False):
         v = g[g.valid]; role = g.role.iat[0]
-        if len(v) < (144 if role == 'front' else 90): continue
+        if len(v) < (MIN_FRONT if role == 'front' else min_back): continue
         b, se, r2 = slope(v.ofi1, v.dP); r2t = slope(v.ti, v.dP)[2]; r2n = slope(v.n1, v.dP)[2]
-        v3 = v.assign(g3=np.arange(len(v)) // 3).groupby('g3').agg(o=('ofi1', 'sum'), p=('dP', 'sum'))   # 30-second bars
-        rows.append(dict(wid=wid, date=g.date.iat[0], sym=g.sym.iat[0], win=g.win.iat[0], role=role, split=g.split.iat[0], n=len(v),
-                         beta=b, se=se, r2=r2, r2_ti=r2t, r2_npc=r2n, r2_30s=slope(v3.o, v3.p)[2], AD=g.dep1.mean(),
-                         rho2=np.corrcoef(v.ofi1, v.ti)[0, 1] ** 2, zero=(v.dP == 0).mean()))
+        g3 = g.groupby(g.time.dt.floor('30s')).agg(o=('ofi1', 'sum'), p=('dP', 'sum'), ok=('valid', 'sum')); v3 = g3[g3.ok == 3]      # 30-second bars on the clock: three adjacent valid bars
+        rows.append(dict(wid=wid, date=g.date.iat[0], sym=g.sym.iat[0], win=g.win.iat[0], hh=g.win.iat[0].strftime('%H%M'), role=role, split=g.split.iat[0], n=len(v),
+                         beta=b, se=se, r2=r2, r2_ti=r2t, r2_npc=r2n, r2_30s=slope(v3.o, v3.p)[2] if len(v3) >= 20 else np.nan, n30=len(v3), AD=v.dep1.mean(),
+                         rho2=np.corrcoef(v.ofi1, v.ti)[0, 1] ** 2, zero=(v.dP == 0).mean(), lev10=v.depM.mean() / v.dep1.mean()))
     return pd.DataFrame(rows)
 
 W = window_table(bars)
 W['sig'] = (W.beta / W.se) > 1.96
+PRE_E = (W.role == 'back_pre') & (W.date < PRE_LATE); PRE_L = (W.role == 'back_pre') & (W.date >= PRE_LATE)
 groups = {'Front month, all days': W.role == 'front', '  training (ESU8, 4-13 Sep)': (W.role == 'front') & (W.split == 'train'),
           '  validation (ESZ8, 14-20 Sep)': (W.role == 'front') & (W.split == 'val'), '  hold-out (ESZ8, 21-28 Sep)': (W.role == 'front') & (W.split == 'test'),
-          'Back month after roll (ESU8)': W.role == 'back_post', 'Back month before roll (ESZ8)': W.role == 'back_pre'}
+          'Back month after roll (ESU8, 14-20 Sep)': W.role == 'back_post', 'Back month before roll (ESZ8, 4-13 Sep)': W.role == 'back_pre',
+          '  ' + PRE_EARLY_LAB: PRE_E, '  ' + PRE_LATE_LAB: PRE_L}
 t2 = pd.DataFrame({k: dict(windows=m.sum(), depth=W[m].AD.mean(), zero_dP=W[m].zero.mean(), beta_per_1000=1000 * W[m].beta.mean(), signif=W[m].sig.mean(),
                            R2_OFI=W[m].r2.mean(), R2_TI=W[m].r2_ti.mean(), R2_TI_implied=(W[m].rho2 * W[m].r2).mean(), R2_NPC=W[m].r2_npc.mean(),
                            R2_OFI_30s=W[m].r2_30s.mean(), c_i=(W[m].beta * W[m].AD).mean()) for k, m in groups.items()}).T
 show(t2, 'Table 2. Half-hour regressions of the 10-second mid-price change (ticks) on order flow: means across windows',
      {'windows': '{:.0f}', 'depth': '{:.0f}', 'zero_dP': '{:.2f}', 'beta_per_1000': '{:.2f}', 'signif': '{:.0%}'})
 print('Bar-length rule: share of zero price changes at 10 s on training days =', f"{W[(W.role == 'front') & (W.split == 'train')].zero.mean():.2f}", '(limit 0.75), so 10-second bars are kept.')
+print(f"Windows with a non-positive slope: {(W.beta <= 0).sum()} of {len(W)};  smallest t-statistic of a slope: {(W.beta / W.se).min():.1f}")
+print(f"Windows with fewer than 20 complete 30-second bars (left out of R2_OFI_30s): {W.r2_30s.isna().sum()}, of which before the roll in ESZ8: {(W.r2_30s.isna() & (W.role == 'back_pre')).sum()}")
+print('Average depth per level over ten levels, relative to best-level depth: ' + ', '.join(f"{k} {W[m].lev10.mean():.1f}" for k, m in [('front month', W.role == 'front'), ('ESU8 after roll', W.role == 'back_post'), ('ESZ8 before roll', W.role == 'back_pre')]))
 
 #%% md
-**Reading Table 2.** `beta_per_1000` is the mid-price move, in ticks, per 1,000 contracts of net order flow. `c_i` is $\hat\beta_i\,AD_i$, which the stylised book puts at 0.5 whatever the depth. `R2_NPC` uses only events that leave the best prices unchanged, which answers the concern that OFI explains prices only because price moves are themselves counted as order flow.
+**Reading Table 2.** `beta_per_1000` is the mid-price move, in ticks, per 1,000 contracts of net order flow. `c_i` is $\hat\beta_i\,AD_i$, which the stylised book puts at 0.5 whatever the depth. `R2_NPC` uses only events that leave the best prices unchanged. `R2_OFI_30s` repeats the regression on 30-second bars built on the clock from three adjacent valid 10-second bars; windows with fewer than 20 such bars are left out, which removes 41 thin windows before the roll.
 
-Next, the second stage on front-month windows, and the split of best-level flow into trades and limit-order activity:
+1. *Order flow explains most of the price change.* Best-level OFI explains 83% of 10-second mid-price changes in the front month and 89% at 30 seconds. All 414 window slopes are positive and the smallest $t$-statistic is 3.0. The fit is lower in the thin books, 0.705 in ESU8 after the roll and 0.796 in ESZ8 before it, but the relation is the same one.
+2. *Trades matter through their share of order flow.* Trade imbalance alone explains 43% in the front month (0.433), against 0.431 implied by its correlation with OFI. The two columns are within 0.02 of each other in every row of the table.
+3. *The fit is not produced by counting price moves as flow.* With price-changing events removed the front-month $R^2$ falls by about five points, from 0.834 to 0.786. CKS note this possibility for their own regressions and report that their fit weakens but survives when such events are removed; the same holds here.
+4. *The slope rises as depth falls, less than one for one.* It is 1.6 ticks per 1,000 contracts at a depth of 196, 3.2 at 87, 11.5 at 26 and 33.8 at 8. The product $c_i$ is 0.30 in the front month and 0.20 to 0.27 in the back months, well below the stylised 0.5. One reason is printed in the last line: the book is not flat. Average depth per level over ten levels is 2.6 times the best-level depth in the front month and 7.9 times in ESZ8 before the roll, so a price move meets more depth behind the best quotes than a flat book would offer.
+
+**Trades against limit orders.** CKS assume a single $\beta$ for all event types. Splitting best-level flow into trades and net limit-order activity,
 
 $$\Delta P_k=\alpha+\beta_T\,\mathrm{TI}_k+\beta_L\,\mathrm{NLF}_k+\varepsilon_k,\qquad H_0:\ \beta_T=\beta_L ,$$
 
-tested with $W=(\hat\beta_T-\hat\beta_L)^2\big/\big[\widehat{\mathrm{Var}}(\hat\beta_T)+\widehat{\mathrm{Var}}(\hat\beta_L)-2\widehat{\mathrm{Cov}}\big]\sim\chi^2_1$, using standard errors clustered by day. CKS assume a single $\beta$ for all event types.
+we test $H_0$ with $t=(\hat\beta_T-\hat\beta_L)\big/\big[\widehat{\mathrm{Var}}(\hat\beta_T)+\widehat{\mathrm{Var}}(\hat\beta_L)-2\widehat{\mathrm{Cov}}\big]^{1/2}$, using standard errors clustered by day and the $t$ distribution with (days − 1) degrees of freedom. One pooled slope is a strong restriction when the slope itself varies with depth, so the test is run three ways: with flow in contracts (the baseline); with both flows divided by lagged depth $AD_{k-1}$, as the stylised book implies; and half hour by half hour, which lets the common slope differ in every window.
 
 #%% py
-def second_stage(w):
-    w = w[w.beta > 0].sort_values(['date', 'win'])
-    m = sm.OLS(np.log(w.beta), sm.add_constant(np.log(w.AD))).fit(cov_type='HAC', cov_kwds={'maxlags': 5})
-    return dict(windows=len(w), lam=-m.params['AD'], lam_se=m.bse['AD'], c=np.exp(m.params['const']), R2=m.rsquared)
+# Table 2b: do trades and limit orders move the price by the same amount per contract?
+fb = bars[(bars.role == 'front') & bars.valid]
+
+def tl(d, scale, cov):
+    """dP on trade imbalance and net limit-order flow, both multiplied by `scale`; t-test of equal coefficients."""
+    X = sm.add_constant(pd.DataFrame({'ti': d.ti.values * scale, 'nlf': d.nlf.values * scale}))
+    m = sm.OLS(d.dP.values, X).fit(**cov); t_eq, p_eq = lin_test(m, 'ti - nlf = 0', 't')
+    return dict(beta_T=m.params['ti'], se_T=m.bse['ti'], beta_L=m.params['nlf'], se_L=m.bse['nlf'], ratio=m.params['ti'] / m.params['nlf'],
+                t_equal=t_eq, p_equal=p_eq, R2=m.rsquared)
+
+BY_DAY = dict(cov_type='cluster', cov_kwds={'groups': pd.factorize(fb.date)[0]}, use_t=True)
+pw = pd.DataFrame([dict(date=g.date.iat[0], **tl(g, 1 / 1000, dict(cov_type='HC0'))) for _, g in fb.groupby('wid', sort=False) if len(g) >= MIN_FRONT])
+pw['diff'] = pw.beta_T - pw.beta_L
+mT, mL, mD = (sm.OLS(pw[c].values, np.ones(len(pw))).fit(cov_type='cluster', cov_kwds={'groups': pd.factorize(pw.date)[0]}, use_t=True) for c in ('beta_T', 'beta_L', 'diff'))
+t2b = pd.DataFrame({'Pooled, flow in thousands of contracts': tl(fb, 1 / 1000, BY_DAY),
+                    'Pooled, flow divided by lagged depth': tl(fb, 1 / fb.ad.values, BY_DAY),
+                    f'Half hour by half hour, flow in thousands (means of {len(pw)} regressions)': dict(beta_T=mT.params[0], se_T=mT.bse[0], beta_L=mL.params[0], se_L=mL.bse[0],
+                        ratio=mT.params[0] / mL.params[0], t_equal=mD.tvalues[0], p_equal=mD.pvalues[0], R2=pw.R2.mean())}).T
+show(t2b, f'Table 2b. Trades against limit orders on {len(fb):,} front-month bars: coefficients, day-clustered s.e. and test of equal coefficients', {'t_equal': '{:.2f}', 'p_equal': '{:.4f}'})
+print(f"Half hour by half hour: equality rejected at 5% in {(pw.t_equal > 1.96).mean():.1%} of windows with beta_T above beta_L and in {(pw.t_equal < -1.96).mean():.1%} with beta_T below; median ratio {(pw.beta_T / pw.beta_L).median():.3f}")
+print(f"Correlation of trade imbalance and net limit-order flow: {np.corrcoef(fb.ti, fb.nlf)[0, 1]:.2f}")
+
+#%% md
+**Reading Table 2b.** In the baseline, trades and limit orders have almost the same coefficient, 1.51 against 1.49 ticks per 1,000 contracts, and equality is not rejected ($p=0.75$). The result depends on the specification. When both flows are divided by lagged depth the fit improves ($R^2$ 0.857 against 0.790) and the coefficient on trades is 12% larger than the one on limit orders; equality is rejected ($t=3.03$, $p=0.007$). Half hour by half hour the average coefficients are again equal (ratio 0.99, $p=0.69$), but equality is rejected in 23% of the individual half hours, about as often in one direction (10.5%) as in the other (12.6%). The evidence therefore supports *no systematic difference* between trades and limit orders, with a ratio between 0.99 and 1.12 depending on the specification. It does not support the stronger statement that the two have the same impact: the single-slope assumption of CKS is not rejected on average, which is less than confirmed. This test and the `R2_TI` comparison of Table 2 impose the same restriction, a zero coefficient on trade imbalance once OFI is in the regression, so they are one piece of evidence and not two.
+
+**The depth elasticity, estimated three ways.** The second stage across front-month windows mixes two sources of variation in depth: movements within a day and differences between days. We therefore report it pooled, with day fixed effects (variation within the day only), with half-hour-of-day fixed effects (the same clock time on different days), and with both. Fixed effects enter as dummy variables, and the $R^2$ of those rows is the within $R^2$. Each split is also shown on its own. The third estimate does not use time at all: for each half hour in which both contracts pass the window rule,
+
+$$\log\frac{\hat\beta^{U}_i}{\hat\beta^{Z}_i}=a-\lambda_X\log\frac{AD^{U}_i}{AD^{Z}_i}+u_i ,$$
+
+where $U$ and $Z$ are ESU8 and ESZ8. The two contracts see the same news in the same half hour, so $\lambda_X$ is the elasticity with information held fixed. Most of the variation in the depth ratio is the switch of roles at the roll, so the regression is also run on each side of the roll and with a separate intercept for the two sides.
+
+#%% py
+def fe_matrix(keys, n):
+    """A constant and one set of dummies for each key (fixed effects)."""
+    D = [np.ones((n, 1))]
+    for k in keys:
+        code = pd.factorize(k)[0]; D.append(np.eye(code.max() + 1)[code][:, 1:])
+    return np.hstack(D)
+
+def partial_out(z, D): return z - D @ np.linalg.lstsq(D, z, rcond=None)[0]
+
+def second_stage(w, fe=()):
+    """log(beta_i) on log(AD_i) and the fixed effects in `fe` (as dummies) across windows; HAC(5) and day-clustered s.e."""
+    w = w[w.beta > 0].sort_values(['date', 'win']); y, x = np.log(w.beta.values), np.log(w.AD.values)
+    D = fe_matrix([w[k].values for k in fe], len(w)); X = np.column_stack([x, D])
+    hac = sm.OLS(y, X).fit(cov_type='HAC', cov_kwds={'maxlags': 5}); clu = sm.OLS(y, X).fit(cov_type='cluster', cov_kwds={'groups': pd.factorize(w.date)[0]})
+    lam = -hac.params[0]; ry, rx = partial_out(y, D), partial_out(x, D)
+    return dict(windows=len(w), days=w.date.nunique(), lam=lam, se_hac=hac.bse[0], se_day=clu.bse[0], t_vs_1=(lam - 1) / clu.bse[0], c=np.nan if fe else np.exp(hac.params[1]),
+                R2=1 - ((ry + lam * rx) ** 2).sum() / (ry ** 2).sum())
 
 FW = W[W.role == 'front']
-ss = pd.DataFrame({'Front month, all days': second_stage(FW), 'Training days only': second_stage(FW[FW.split == 'train']),
-                   'All contracts and regimes': second_stage(W)}).T
-show(ss, 'Table 3a. Second stage: log(beta_i) = log(c) - lambda * log(AD_i)', {'windows': '{:.0f}'})
-print(f'Windows with a non-positive slope: {(W.beta <= 0).sum()} of {len(W)}')
+ss = pd.DataFrame({'Front month, pooled over all days': second_stage(FW), 'Front month, day fixed effects (within day)': second_stage(FW, ('date',)),
+                   'Front month, half-hour-of-day fixed effects': second_stage(FW, ('hh',)), 'Front month, day and half-hour fixed effects': second_stage(FW, ('date', 'hh')),
+                   'Training days only (ESU8, 4-13 Sep)': second_stage(FW[FW.split == 'train']), 'Validation days only (ESZ8, 14-20 Sep)': second_stage(FW[FW.split == 'val']),
+                   'Hold-out days only (ESZ8, 21-28 Sep)': second_stage(FW[FW.split == 'test']), 'All contracts and regimes': second_stage(W)}).T
+show(ss, 'Table 3a, panel A. Second stage across half-hour windows: log(beta_i) = log(c) - lambda * log(AD_i)  (t_vs_1 tests lambda = 1 with the day-clustered s.e.; R2 is the within R2 in the fixed-effect rows)',
+     {'windows': '{:.0f}', 'days': '{:.0f}', 't_vs_1': '{:+.1f}'})
+lx = np.log(FW.AD.values); sp = pd.get_dummies(FW.split)[['val', 'test']].values.astype(float)
+eq = sm.OLS(np.log(FW.beta.values), np.column_stack([np.ones(len(FW)), sp, lx, sp * lx[:, None]])).fit(cov_type='cluster', cov_kwds={'groups': pd.factorize(FW.date)[0]}, use_t=True)
+eq_F, eq_p = lin_test(eq, np.eye(6)[4:])
+print(f"Share of the variance of log(AD_i) across front-month windows that is within day: {partial_out(lx, fe_matrix([FW.date.values], len(FW))).var() / lx.var():.0%}")
+print(f"Test of one elasticity for the three splits (day-clustered): F = {eq_F:.1f}, p = {eq_p:.4f}")
+gap = np.log(W.beta) - np.log(ss.c.iloc[0]) + ss.lam.iloc[0] * np.log(W.AD)                    # log slope of every window minus the pooled front-month line (first row of the table)
+print('Back-month windows against the pooled front-month line, mean log gap of the slope (share of windows below the line): '
+      + '; '.join(f'{nm} {gap[m].mean():+.2f} ({(gap[m] < 0).mean():.0%})' for nm, m in [('ESU8 after roll', W.role == 'back_post'), ('ESZ8 before roll', W.role == 'back_pre')]))
 
-fb = bars[(bars.role == 'front') & bars.valid]
-dec = sm.OLS(fb.dP, sm.add_constant(fb[['ti', 'nlf']] / 1000)).fit(cov_type='cluster', cov_kwds={'groups': pd.factorize(fb.date)[0]})
-wald = dec.wald_test('ti = nlf', scalar=True)
-print(f"\nDecomposition on {len(fb):,} front-month bars (ticks per 1,000 contracts, day-clustered s.e.):")
-print(f"  beta_T (trades)      = {dec.params['ti']:.2f}  ({dec.bse['ti']:.2f})")
-print(f"  beta_L (limit orders)= {dec.params['nlf']:.2f}  ({dec.bse['nlf']:.2f})")
-print(f"  Wald test of beta_T = beta_L: chi2 = {float(wald.statistic):.1f}, p = {float(wald.pvalue):.4f};  R2 = {dec.rsquared:.3f}")
+def pair_table(Wt):
+    """Half hours in which both contracts pass the window rule: log slope ratio and log depth ratio, ESU8 over ESZ8."""
+    P = Wt[Wt.sym == 'ESU8'].merge(Wt[Wt.sym == 'ESZ8'], on=['date', 'win'], suffixes=('_u', '_z'))
+    P = P[(P.beta_u > 0) & (P.beta_z > 0)].sort_values(['date', 'win']).reset_index(drop=True)
+    P['lb'] = np.log(P.beta_u / P.beta_z); P['ld'] = np.log(P.AD_u / P.AD_z); P['pre'] = (P.date < ROLL).astype(float); return P
+
+def cross(P, shift=False):
+    X = sm.add_constant(P[['ld', 'pre']] if shift else P[['ld']])
+    hac = sm.OLS(P.lb, X).fit(cov_type='HAC', cov_kwds={'maxlags': 5}); clu = sm.OLS(P.lb, X).fit(cov_type='cluster', cov_kwds={'groups': pd.factorize(P.date)[0]})
+    return dict(pairs=len(P), days=P.date.nunique(), lam_X=-hac.params['ld'], se_hac=hac.bse['ld'], se_day=clu.bse['ld'], t_vs_1=(-hac.params['ld'] - 1) / clu.bse['ld'], intercept=hac.params['const'],
+                pre_roll_shift=hac.params['pre'] if shift else np.nan, shift_se_day=clu.bse['pre'] if shift else np.nan, R2=hac.rsquared)
+
+P = pair_table(W); P90 = pair_table(pd.concat([FW, window_table(bars[bars.role != 'front'], 90)]))      # the second table keeps a back-month window only if it has 90 valid bars
+xc = pd.DataFrame({'Pooled, both sides of the roll': cross(P), 'Before roll only (ESZ8 is the thin book)': cross(P[P.pre == 1]), 'After roll only (ESU8 is the thin book)': cross(P[P.pre == 0]),
+                   'Pooled with a separate intercept before the roll': cross(P, True), 'Pooled, 90-bar window rule for the back month': cross(P90)}).T
+show(xc, 'Table 3a, panel B. Across the two contracts in the same half hour: log slope ratio = a - lambda_X * log depth ratio', {'pairs': '{:.0f}', 'days': '{:.0f}', 't_vs_1': '{:+.1f}'})
+MX = cross(P); LAMX, LAMX_SE = MX['lam_X'], MX['se_day']
+print('Front-month estimate minus the pooled lambda_X (z from the day-clustered s.e., treating the two estimates as independent): '
+      + '; '.join(f'{nm} {ss.lam.iloc[i] - LAMX:+.2f} (z = {(ss.lam.iloc[i] - LAMX) / np.hypot(ss.se_day.iloc[i], LAMX_SE):+.1f})' for i, nm in enumerate(['pooled', 'day FE', 'half-hour FE', 'day and half-hour FE'])))
+print(f"Share of the variance of the log depth ratio that lies between the two sides of the roll: {1 - (P.ld - P.groupby('pre').ld.transform('mean')).var() / P.ld.var():.0%}")
+print(f"Depth range across all windows: {W.AD.min():.1f} to {W.AD.max():.0f} contracts (front month alone {FW.AD.min():.0f} to {FW.AD.max():.0f}); largest same-half-hour depth ratio between the contracts: {np.exp(P.ld.abs().max()):.0f}")
+
+#%% md
+**Reading Table 3a, panel A.** Pooled over the 19 front-month days the elasticity is 0.913 (day-clustered s.e. 0.025), below 1. That figure mixes two sources of variation: only 46% of the variance of log depth across these windows is within the day. Using within-day variation alone the elasticity is 1.065 (s.e. 0.037) and is not distinguishable from 1 ($t=+1.8$). Comparing the same half hour across days it is 0.808 (0.029), and with both sets of fixed effects 0.865 (0.050). Depth that moves with the clock therefore carries a larger elasticity than depth that differs at a given time of day. A natural reading is that, within the day, depth and impact both follow the intraday pattern of activity and the within-day estimate picks up that common movement. The pooled estimate is also not stable across the three splits (0.921, 0.847 and 1.130; equality is rejected, $p=0.002$), so no single time-series number should be read as a structural constant.
+
+**Reading Table 3a, panel B.** Across the two contracts in the same half hour, where the clock and the news are the same for both, the elasticity is $\hat\lambda_X=0.873$ (day-clustered s.e. 0.028), 4.5 standard errors below 1. It is close to the time-series estimates that hold the clock fixed (differences of −0.06 and −0.01) and 0.19 below the within-day estimate ($z=4.2$). Three qualifications apply.
+- The pooled $R^2$ of 0.979 is not evidence of a tight law. 89% of the variance of the log depth ratio lies between the two sides of the roll, so the pooled regression is close to a line through two clusters. That contrast is the designed source of identification; it also means the pooled fit says little about how well the law holds inside a regime.
+- Within a regime the fit is looser and the estimate less stable: 0.906 (s.e. 0.080, $R^2$ 0.857) before the roll, where 1 cannot be rejected ($t=-1.2$), and 0.624 (0.059, $R^2$ 0.773) after it. With a separate intercept for the two sides the estimate is 0.867 (0.075), again not distinguishable from 1 ($t=-1.8$), and the shift is small (−0.022, s.e. 0.213).
+- The estimate does not rest on the thinnest windows. With a 90-bar rule for the back month, which drops 22 of the pre-roll pairs, it is 0.868 (0.034).
+
+A fair summary is an elasticity between 0.6 and 0.9 with information held fixed, 0.87 pooled. The depth law is not a by-product of depth and information moving together through the day: if anything that co-movement inflates the within-day estimate. Whether the cross-contract slope is also the price a trader pays in the thin book is a different question, taken up in section 11.
 
 #%% py
-# Figure 2 (custom): the depth law across regimes, and the same-time comparison of the two contracts
-LS = second_stage(FW)                                     # fitted on front-month windows only
+# Figure 2 (custom): the depth law across regimes, and the same-half-hour comparison of the two contracts
+LS = second_stage(FW)                                     # fitted on front-month windows only, all days
 fig, ax = plt.subplots(1, 2, figsize=(11, 4.4))
 for sym in ['ESU8', 'ESZ8']:
     for role, filled in [('front', True), ('back_post', False), ('back_pre', False)]:
@@ -93,28 +183,24 @@ for sym in ['ESU8', 'ESZ8']:
 xg = np.geomspace(W.AD.min() * 0.8, W.AD.max() * 1.2, 50)
 ax[0].plot(xg, 1000 * LS['c'] * xg ** (-LS['lam']), color=INK, lw=2, zorder=4)
 ax[0].plot(xg, 1000 * 0.5 / xg, color=INK2, lw=1.2, ls=(0, (4, 3)), zorder=2)
-ax[0].set_xscale('log'); ax[0].set_yscale('log'); ax[0].set_xlabel('window depth $AD_i$ (contracts per side)'); ax[0].set_ylabel('impact slope (ticks per 1,000 contracts)')
-ax[0].set_title('Impact slope against depth, one point per half-hour window')
-ax[0].annotate(f"fit on front-month windows:\n$\\beta$ = {LS['c']:.2f} / AD$^{{{LS['lam']:.2f}}}$", xy=(xg[30], 1000 * LS['c'] * xg[30] ** (-LS['lam'])), xytext=(18, 26), textcoords='offset points', arrowprops=dict(arrowstyle='-', color=INK2, lw=0.8))
+ax[0].set_xscale('log'); ax[0].set_yscale('log'); ax[0].set_xlabel('window depth $AD_i$ (contracts per side)'); ax[0].set_ylabel('impact slope (ticks per 1,000)')
+ax[0].set_title('Impact slope against depth,\none point per half-hour window')
+ax[0].annotate(f"front-month fit, all days:\n$\\beta$ = {LS['c']:.2f} / AD$^{{{LS['lam']:.2f}}}$", xy=(xg[30], 1000 * LS['c'] * xg[30] ** (-LS['lam'])), xytext=(0.98, 0.68), textcoords='axes fraction', ha='right', va='center', arrowprops=dict(arrowstyle='-', color=INK2, lw=0.8))
 ax[0].annotate('stylised book: 1/(2 AD)', xy=(xg[8], 1000 * 0.5 / xg[8]), xytext=(14, 14), textcoords='offset points', color=INK2, arrowprops=dict(arrowstyle='-', color=INK2, lw=0.8))
 ax[0].legend(handles=[mpl.lines.Line2D([], [], marker='o', ls='', mfc=BLUE, mec=BLUE, label='ESU8 front month'), mpl.lines.Line2D([], [], marker='o', ls='', mfc='white', mec=BLUE, label='ESU8 back month (after roll)'),
                       mpl.lines.Line2D([], [], marker='o', ls='', mfc=ORANGE, mec=ORANGE, label='ESZ8 front month'), mpl.lines.Line2D([], [], marker='o', ls='', mfc='white', mec=ORANGE, label='ESZ8 back month (before roll)')], loc='lower left', fontsize=8.5)
 
 # cross-contract: same date and half hour, so both contracts see the same information
-P = W[W.sym == 'ESU8'].merge(W[W.sym == 'ESZ8'], on=['date', 'win'], suffixes=('_u', '_z'))
-P = P[(P.beta_u > 0) & (P.beta_z > 0)].sort_values(['date', 'win'])
-P['lb'] = np.log(P.beta_u / P.beta_z); P['ld'] = np.log(P.AD_u / P.AD_z)
-mx = sm.OLS(P.lb, sm.add_constant(P.ld)).fit(cov_type='HAC', cov_kwds={'maxlags': 5})
-LAMX, LAMX_SE = -mx.params['ld'], mx.bse['ld']
-pre = P.date < ROLL
+pre = P.pre == 1
 ax[1].scatter(P.ld[pre], P.lb[pre], s=20, facecolor='white', edgecolor=ORANGE, linewidth=1.1, zorder=3, label='before roll (ESZ8 is the thin book)')
 ax[1].scatter(P.ld[~pre], P.lb[~pre], s=20, facecolor='white', edgecolor=BLUE, linewidth=1.1, zorder=3, label='after roll (ESU8 is the thin book)')
-xl = np.array([P.ld.min(), P.ld.max()]); ax[1].plot(xl, mx.params['const'] + mx.params['ld'] * xl, color=INK, lw=2, zorder=4)
-ax[1].plot(xl, -xl, color=INK2, lw=1.2, ls=(0, (4, 3)))
-ax[1].set_xlabel('log depth ratio, ESU8 / ESZ8'); ax[1].set_ylabel('log slope ratio, ESU8 / ESZ8'); ax[1].set_title('Same half hour, two contracts: slope ratio against depth ratio')
-ax[1].annotate(f'$\\lambda_X$ = {LAMX:.2f} (s.e. {LAMX_SE:.2f}), {len(P)} window pairs', xy=(0.98, 0.95), xycoords='axes fraction', ha='right', va='top')
-ax[1].annotate('$\\lambda$ = 1', xy=(xl[0], -xl[0]), xytext=(8, -2), textcoords='offset points', color=INK2)
+xl = np.array([P.ld.min(), P.ld.max()]); ax[1].plot(xl, MX['intercept'] - LAMX * xl, color=INK, lw=2, zorder=4)
+ax[1].plot(xl, -xl, color=INK2, lw=1.2, ls=(0, (4, 3)), label='$\\lambda$ = 1')
+ax[1].set_xlabel('log depth ratio, ESU8 / ESZ8'); ax[1].set_ylabel('log slope ratio, ESU8 / ESZ8'); ax[1].set_title('Same half hour, two contracts:\nslope ratio against depth ratio')
+ax[1].annotate(f"pooled $\\lambda_X$ = {LAMX:.2f} (s.e. {LAMX_SE:.2f}), {len(P)} pairs\nbefore roll only: {xc.lam_X.iloc[1]:.2f}\nafter roll only: {xc.lam_X.iloc[2]:.2f}", xy=(0.98, 0.96), xycoords='axes fraction', ha='right', va='top')
 ax[1].legend(loc='lower left', fontsize=8.5)
-fig.suptitle('Figure 2. The depth law holds across a thirty-fold range of depth and across contracts that share the same information', x=0.01, ha='left', fontsize=11, fontweight='bold')
+fig.suptitle('Figure 2. Impact slope against depth in three regimes, and across the two contracts in the same half hour', x=0.01, ha='left', fontsize=11, fontweight='bold')
 fig.tight_layout(rect=(0, 0, 1, 0.94)); plt.show()
-print(f'Cross-contract elasticity lambda_X = {LAMX:.3f} (HAC s.e. {LAMX_SE:.3f}), R2 = {mx.rsquared:.3f}, pairs = {len(P)} ({pre.sum()} before the roll, {(~pre).sum()} after)')
+
+#%% md
+**Reading Figure 2.** *Left.* Each point is one half-hour window, 414 in all, over depths from 3.7 to 383 contracts. The line is fitted to the front-month windows only (filled points, depths of 105 to 383). The back-month windows (open points) were not used in the fit, yet they lie along its extension to depths far below that range, on average slightly under it (mean log gap of −0.05 in ESU8 after the roll and −0.10 in ESZ8 before it, printed under panel A of Table 3a). Every point is below the stylised $1/(2\,AD)$ line and the fitted line is flatter than it (0.91 against 1). *Right.* Each point is one half hour in which both contracts pass the window rule, 167 in all; the largest depth ratio between the two books in the same half hour is 47. Before the roll (orange) ESU8 is the deeper book and has the smaller slope; after the roll (blue) the roles are reversed. The solid line (0.87) is flatter than the dashed $\lambda=1$ line. The two clusters are far apart, which is why the pooled fit is so tight, and inside the after-roll cluster the points are flatter than the pooled line (0.62).

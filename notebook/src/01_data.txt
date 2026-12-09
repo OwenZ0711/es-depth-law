@@ -4,17 +4,18 @@
 
 MSCF 46982 Market Microstructure and Algorithmic Trading, final paper notebook.
 
-**Question.** Cont, Kukanov and Stoikov (2014, CKS) show that over short horizons the mid-price change is linear in order-flow imbalance (OFI), with a slope inversely proportional to market depth. We ask whether that *depth law*, $\beta = c\,/\,AD^{\lambda}$, is a mechanical property of the order book or a by-product of depth and information moving together during the day. The September 2018 futures roll gives a clean test: within a few days liquidity leaves the expiring contract (ESU8) for the next one (ESZ8), while the underlying index, the tick size and the news are identical for both.
+**Question.** Cont, Kukanov and Stoikov (2014, CKS) show that over short horizons the mid-price change is linear in order-flow imbalance (OFI), with a slope inversely proportional to market depth. We ask whether that *depth law*, $\beta = c\,/\,AD^{\lambda}$, is a mechanical property of the order book or a by-product of depth and information moving together during the day. The September 2018 futures roll gives a test: within a few days liquidity leaves the expiring contract (ESU8) for the next one (ESZ8), while the underlying index, the tick size and the news are identical for both.
 
 **What the notebook does.**
 1. Builds 10-level order-flow imbalance from the CME Level 2 book in q, server side (sections 2-5).
-2. Replicates the CKS regressions on ES and estimates the depth elasticity $\lambda$ (section 7).
-3. Fits a depth law that uses only *lagged* depth on pre-roll days and tests it out of sample and in the thin, post-roll book (section 8).
-4. Forecasts depth with a simple and a machine-learning model and uses the forecast to size child orders, charging costs at impact slopes that never use depth (sections 9-10).
+2. Replicates the CKS regressions on ES and estimates the depth elasticity $\lambda$ across half hours, within the day, and across the two contracts in the same half hour (section 7).
+3. Fits a depth law that uses only *lagged* depth on pre-roll days and tests it on later days and in the thin books on either side of the roll (section 8).
+4. Forecasts depth with a simple and a machine-learning model and uses the forecast to time child orders, charging costs at impact slopes that never use depth (sections 9-10).
+5. Asks whether an order should be split between the two contracts during the roll, which turns on whether impact in the two books is separable (section 11).
 
-**Data.** CME Level 2 market depth for E-mini S&P 500 futures, September 2018, from the course kdb+ database. No market data is stored in this notebook's repository.
+**Data.** CME Level 2 market depth for E-mini S&P 500 futures, September 2018, read from the course kdb+ database when the notebook runs. The notebook writes nothing to disk.
 
-**Packages.** `pykx`, `keyring`, `numpy`, `pandas`, `matplotlib`, `statsmodels`, `scikit-learn`. All are part of the course environment; no extra installs are needed. Run time is about four minutes, most of it server queries.
+**Extra packages.** None. No package is needed beyond the course environment. The notebook imports `pykx`, `keyring`, `numpy`, `pandas`, `matplotlib`, `statsmodels` and `scikit-learn`. A full run takes about three minutes, most of it server queries.
 
 #%% py0
 import os
@@ -45,6 +46,12 @@ def show(df, caption, fmt=None, default='{:.3f}'):
         f = fmt.get(c, default)
         out[c] = [x if isinstance(x, str) else ('' if pd.isna(x) else f.format(x)) for x in out[c]]
     print(caption); display(out)
+
+def lin_test(m, r, kind='wald'):
+    """Statistic and p-value, as plain floats, of the linear restrictions r on a fitted statsmodels model: a Wald test, or a t-test with kind='t'.
+    The test is called without the `scalar` argument, which older statsmodels does not accept, and the result is squeezed because its shape differs between versions."""
+    res = m.t_test(r) if kind == 't' else m.wald_test(r)
+    return float(np.squeeze(res.tvalue if kind == 't' else res.statistic)), float(np.squeeze(res.pvalue))
 
 def get_user_pass():
     service = 'tpr-mscf-kx.tepper.cmu.edu'
@@ -78,7 +85,7 @@ Index book events by $n$. At level $m$ the bid price and size are $b^m_n, B^m_n$
 $$\Delta W_n^m=\begin{cases}B_n^m & b_n^m>b_{n-1}^m\\ B_n^m-B_{n-1}^m & b_n^m=b_{n-1}^m\\ -B_{n-1}^m & b_n^m<b_{n-1}^m\end{cases}\qquad
 \Delta V_n^m=\begin{cases}-A_{n-1}^m & a_n^m>a_{n-1}^m\\ A_n^m-A_{n-1}^m & a_n^m=a_{n-1}^m\\ A_n^m & a_n^m<a_{n-1}^m\end{cases}$$
 
-The event contribution is $e^m_n=\Delta W^m_n-\Delta V^m_n$, and the bar-level imbalance is its sum over the events in the bar, $\mathrm{OFI}^m_k=\sum_{t_{k-1}<\tau_n\le t_k}e^m_n$.
+The event contribution is $e^m_n=\Delta W^m_n-\Delta V^m_n$. With $\tau_n$ the time stamp of event $n$, bar $k$ covers $[t_{k-1},t_k)$ and the bar-level imbalance is the sum over its events, $\mathrm{OFI}^m_k=\sum_{t_{k-1}\le\tau_n<t_k}e^m_n$.
 
 The book table stores each side as a 10-element vector per event. Because q arithmetic is atomic, the three-case rule below runs on whole vectors, so one function serves the best level and all ten levels.
 
@@ -86,13 +93,14 @@ The book table stores each side as a 10-element vector per event. Because q arit
 #include ofi
 
 #%% md
-**Unit test.** Four hand-computed events. At the best level the bid goes 5 → 8 lots (+3), the bid price then improves with 2 lots (+2) and falls back (−2, the size that was there); the ask loses 3 lots (+3) and later improves with 6 lots (−6). The expected contributions are `0 6 2 -8`. The second test uses two levels with the ask side held fixed.
+**Unit test.** Four hand-computed events. At the best level the bid goes 5 → 8 lots (+3), the bid price then improves with 2 lots (+2) and falls back (−2, the size that was there); the ask loses 3 lots (+3) and later improves with 6 lots (−6). The expected contributions are `0 6 2 -8`. The second test uses two levels with the ask side held fixed. The third holds the bid fixed and moves the ask up one tick and back at two levels, so it exercises the ask-price-up case and the ask side at a deeper level: the ask first loses 3 lots at the best level (+3), then both ask levels move up and their previous queues of 1 and 9 lots count as removed (+1, +9), then both move back down and the new queues of 3 and 9 lots count as added (−3, −9).
 
 #%% q
 t1:ofi[100 100 100.25 100;5 8 2 8f;100.5 100.5 100.5 100.25;4 1 1 6f]
 t2:ofi[(100 99.75;100 99.75;100.25 100;100 99.75);(5 7f;8 7f;2 8f;8 7f);4#enlist 100.5 100.75;4#enlist 4 9f]
-if[not (t1~0 6 2 -8f)&t2~(0 0f;3 0f;2 8f;-2 -8f);'"ofi unit test failed"]
-(t1;t2)
+t3:ofi[4#enlist 100 99.75;4#enlist 5 7f;(100.5 100.75;100.5 100.75;100.75 101;100.5 100.75);(4 9f;1 9f;9 6f;3 9f)]
+if[not (t1~0 6 2 -8f)&(t2~(0 0f;3 0f;2 8f;-2 -8f))&t3~(0 0f;3 0f;1 9f;-3 -9f);'"ofi unit test failed"]
+(t1;t2;t3)
 
 #%% md
 ## 3. Server-side aggregation to 10-second bars
@@ -100,11 +108,11 @@ if[not (t1~0 6 2 -8f)&t2~(0 0f;3 0f;2 8f;-2 -8f);'"ofi unit test failed"]
 Pulling tens of millions of book events to the client would be slow, so the aggregation runs where the data lives. The function `chunk` handles one half-hour of one contract and returns one row per 10-second bar $k$ (bar open $t_{k-1}$, bar close $t_k$):
 
 - $\mathrm{OFI}^m_k$ for $m=1..M$ (a vector), and $\mathrm{OFI}^{NPC,m}_k$, the same sums restricted to events that leave both best prices unchanged;
-- the book state at the bar open: best bid and ask $b^1,a^1$ and their sizes $B^1,A^1$;
+- the book state at the bar open, taken from the last event at or before $t_{k-1}$: best bid and ask $b^1,a^1$ and their sizes $B^1,A^1$;
 - bar depth $D_k=\frac{1}{10}\sum_{j=0}^{9}\tfrac12\big(B^1_{t_{k-1}+j}+A^1_{t_{k-1}+j}\big)$, the average of ten 1-second as-of samples (found with `bin`), and the $M$-level analogue;
 - signed trade flow $\mathrm{TI}_k=\sum_{j\in k}d_jv_j$ with $d_j=+1$ for a buy aggressor and $-1$ for a sell aggressor. CME reports the aggressor, so no trade-signing rule is needed. Trades with no aggressor are kept apart as $U_k$.
 
-Each chunk reads 30 seconds before its start so the first event and the first sample have a previous book state. `day` stacks 14 chunks, 13:00-20:00 UTC (08:00-15:00 Chicago); the first half hour only warms up the lagged features.
+Each chunk reads 30 seconds before its start so the first event and the first sample have a previous book state; if that seed is empty, or the half hour has no book event at all, the function stops with an error instead of borrowing a later event or returning a short day. `day` stacks 14 chunks, 13:00-20:00 UTC (08:00-15:00 Chicago); the first half hour only warms up the lagged features.
 
 #%% q
 #include chunk
@@ -116,6 +124,8 @@ Each chunk reads 30 seconds before its start so the first event and the first sa
 ## 4. The roll: which contract is the front month?
 
 For each date we measure session volume (13:30-20:00 UTC, buy plus sell aggressor volume) by contract. The front month on a date is the contract with the larger volume, and the **roll date** is the first date on which ESZ8 out-trades ESU8. Nothing about the roll is hard-coded.
+
+The label uses each day's full-session volume, so it is known only at that day's close. It describes the sample; it is not a trading signal. A label that a trader could apply at the open, the contract with the larger volume on the previous day, differs on one day only, the roll day itself (printed in section 6). Section 8 repeats the main out-of-sample test under that label.
 
 #%% q
 #include volume
@@ -143,11 +153,12 @@ exec (`ESU8`ESZ8)#sym!vol by date:date from v
 | Ex-ante depth | $AD_{k-1}=\frac{1}{30}\sum_{j=1}^{30}D_{k-j}$ (the 300 s before the bar opens) | bar open |
 | Lagged depth | $D_{k-1}$ (10 s), $\frac16\sum_{j=1}^{6}D_{k-j}$ (60 s), and $AD^{(M)}_{k-1}$ for $M$ levels | bar open |
 | Queue imbalance | $QI_{k-1}=(B^1-A^1)/(B^1+A^1)$ at the bar open | bar open |
+| Spread | $s=(a^1-b^1)/\delta$ at the bar open, in ticks (the one-tick filter of section 6 uses this value only) | bar open |
 | Lagged flow | $\mathrm{OFI}^1_{k-1}$, $\mathrm{TI}_{k-1}$ | bar open |
 | Realised variance | $RV_{k-1}=\sum_{j=1}^{30}\Delta P_{k-j}^2$ | bar open |
 | Ex-ante half-spread | $h_{k-1}=\frac{1}{30}\sum_{j=1}^{30}\tfrac12 s_{k-j}$, with $s$ the spread in ticks at each bar open | bar open |
 
-**Lag convention.** $\Delta P_k$, $\mathrm{OFI}_k$, $\mathrm{TI}_k$ and $D_k$ are contemporaneous and are used only in explanatory regressions. Every quantity used in a forecast or a trading decision is built with `prev`, so it uses data from before the bar opens.
+**Lag convention.** $\Delta P_k$, $\mathrm{OFI}_k$, $\mathrm{TI}_k$ and $D_k$ are contemporaneous and are used only in explanatory regressions. Every quantity used in a forecast or a trading decision is either built with `prev` or read from the book at the bar open (the spread and the queue imbalance), so it uses nothing that happens after the bar opens.
 
 #%% q
 #include features
@@ -156,14 +167,13 @@ exec (`ESU8`ESZ8)#sym!vol by date:date from v
 #include flatten
 
 #%% py
-# Development switch only: with ES_OFI_CACHE=1 the bars are read from / written to a local, git-ignored cache.
-# By default the notebook always pulls from the server and writes nothing to disk.
+# Development cache, inactive unless the environment variable ES_OFI_CACHE is set to 1: by default every bar comes from the server and nothing is written to disk.
 CACHE = os.environ.get('ES_OFI_CACHE') == '1'
 CACHE_FILE = os.path.join('..', 'cache', 'bars.parquet')
 HAVE = CACHE and os.path.exists(CACHE_FILE)
 
 #%% md
-The fetch below makes one server call per contract-day (32 calls, about two minutes in total) and converts the result to pandas for the statistical work.
+The fetch below makes one server call per contract-day (32 calls), which accounts for most of the run time of about three minutes, and converts the result to pandas for the statistical work.
 
 #%% q
 M:10
@@ -182,30 +192,37 @@ print(f'{len(bars):,} bars, {bars.groupby(["date","sym"]).ngroups} contract-days
 #%% md
 ## 6. Sample design
 
-**Roles.** On each date the higher-volume contract is the *front* month. The other contract is the *back* month: ESZ8 before the roll (very thin) and ESU8 after it (thinning as it approaches expiry).
+**Roles.** On each date the higher-volume contract is the *front* month (same-day session volume, section 4). The other contract is the *back* month: ESZ8 before the roll (very thin) and ESU8 after it (thinning as it approaches expiry).
 
 **Chronological split, set by the roll.** Parameters are fit only on the *training* days (before the roll, ESU8 front). Hyper-parameters are chosen on the *validation* days (from the roll to the last ESU8 day). The *hold-out* days (after ESU8 stops trading) are used once, for final numbers.
 
-**Out-of-regime sets.** The back-month contract is never used for fitting. Post-roll ESU8 lies entirely after the training period, so it is both out of time and out of regime. Pre-roll ESZ8 shares its dates with the training days but is a different, far thinner book.
+**Evaluation sets outside the fitting sample.** No bar of a contract in its back-month role is used for fitting. Three sets are scored with the training-day parameters, and they are not the same kind of test:
+- *Hold-out front month (out of sample)*: ESZ8 on the hold-out days, a deep book at later dates.
+- *ESU8 after roll (out of sample and out of regime)*: the contract the law was fitted on, at later dates and in a much thinner state. These dates are the validation days, because ESU8 stops trading on 20 Sep. The depth law has no hyper-parameters, and the only quantities tuned on validation days are the hyper-parameters of the depth forecasts in section 9, so this set is out of time for every result that uses it.
+- *ESZ8 before roll (out of regime, training dates)*: a different and far thinner book on the same dates as the training sample. It is out of regime but it is not out of sample in time.
 
-**Filters.** A bar is *valid* if it lies in the 13:30-20:00 UTC session, the spread is one tick at its open and its close, and its lagged features exist. A half-hour window is used if it has at least 144 valid bars (80%) for the front month or 90 (50%) for the back month.
+**Filters.** A bar is *valid* if it lies in the 13:30-20:00 UTC session, the spread is one tick at its open, and its price change and lagged features exist. The filter uses nothing that happens after the bar opens. A half-hour window enters the window-level regressions of section 7 (reused in section 11) if it has at least 144 valid bars (80%) for the front month or 30 for the back month, and the window's depth $AD_i$ is averaged over the same valid bars as its slope. The window rule applies only to these per-window regressions: the bar-level tests of section 8 use every valid bar.
 
 #%% py
+MIN_FRONT, MIN_BACK = 144, 30                      # valid bars a half-hour window needs: front month, back month
 front = vol.drop_duplicates('date').set_index('date')['front']
 ROLL = front.index[front == 'ESZ8'].min(); LAST_U = vol.loc[vol.sym == 'ESU8', 'date'].max()
 bars['front'] = bars['date'].map(front)
 bars['role'] = np.where(bars.sym == bars.front, 'front', np.where(bars.date < ROLL, 'back_pre', 'back_post'))
 bars['split'] = np.where(bars.date < ROLL, 'train', np.where(bars.date <= LAST_U, 'val', 'test'))
 bars['session'] = bars.time.dt.time >= pd.Timestamp('13:30').time()
-bars['valid'] = bars.session & (bars.spr == 1) & (bars.nspr == 1) & bars.dP.notna() & bars.ad.notna()
+bars['valid'] = bars.session & (bars.spr == 1) & bars.dP.notna() & bars.ad.notna()          # the spread condition is at the bar open only
 bars['wid'] = bars.date.dt.strftime('%m%d') + bars.sym + bars.win.dt.strftime('%H%M')
 bars = bars[bars.session].reset_index(drop=True)
 OCOLS = [c for c in bars.columns if c[0] == 'o' and c[1:].isdigit()]
 NCOLS = [c for c in bars.columns if c[0] == 'n' and c[1:].isdigit()]
+TRAIN_DAYS = sorted(bars[bars.split == 'train'].date.drop_duplicates()); PRE_LATE = TRAIN_DAYS[len(TRAIN_DAYS) // 2]      # first day of the second half of the training days
+FRONT_PREV = front.shift(1).fillna(front)          # the label a trader could apply at the open: larger volume on the previous day
 print('roll date:', ROLL.date(), '| last ESU8 session day:', LAST_U.date())
-print('training days  :', ', '.join(d.strftime('%d') for d in sorted(bars[bars.split == 'train'].date.unique())), 'Sep')
-print('validation days:', ', '.join(d.strftime('%d') for d in sorted(bars[bars.split == 'val'].date.unique())), 'Sep')
-print('hold-out days  :', ', '.join(d.strftime('%d') for d in sorted(bars[bars.split == 'test'].date.unique())), 'Sep')
+print('training days  :', ', '.join(d.strftime('%d') for d in TRAIN_DAYS), 'Sep')
+print('validation days:', ', '.join(d.strftime('%d') for d in sorted(bars[bars.split == 'val'].date.drop_duplicates())), 'Sep')
+print('hold-out days  :', ', '.join(d.strftime('%d') for d in sorted(bars[bars.split == 'test'].date.drop_duplicates())), 'Sep')
+print('days on which the previous-day volume label differs from the same-day label:', ', '.join(d.strftime('%d %b') for d in front.index[front != FRONT_PREV]))
 
 #%% py
 # Table 1: the roll, day by day
@@ -217,21 +234,48 @@ t1.index = t1.index.strftime('%d %b')
 show(t1, 'Table 1. Session volume (thousand contracts), mean best-level depth (contracts) and share of time at a one-tick spread, by contract and day',
      {'onetick_ESU8': '{:.2f}', 'onetick_ESZ8': '{:.2f}'}, default='{:,.0f}')
 
+#%% md
+**Reading Table 1.** Before the roll ESZ8 trades 4 to 209 thousand contracts a session against 925 to 1,325 thousand in ESU8, and its best quotes hold 5 to 54 contracts a side against 140 to 211. Its spread is one tick only 22% of the time on 4 Sep, rising to 98% on 13 Sep. On 14 Sep ESZ8 out-trades ESU8 (666 against 480 thousand) and the roles switch. ESU8 depth then falls from 109 contracts on the roll day to 67 and 73 on its last two days, while its spread stays at one tick (0.99 to 1.00). The front month is about equally deep on both sides of the roll: 140 to 211 contracts in ESU8, 138 to 260 in ESZ8. ESU8 has no session after 20 Sep, which fixes the hold-out days.
+
+#%% py
+# Table 1b: what the filters keep of the back month, day by day
+bk = bars[bars.role != 'front']
+nv = bk.groupby(['date', 'wid']).valid.sum().reset_index()
+t1b = bk.groupby('date').agg(contract=('sym', 'first'), session_bars=('valid', 'size'), valid_bars=('valid', 'sum'), valid_share=('valid', 'mean'))
+t1b['depth_valid_bars'] = bk[bk.valid].groupby('date').dep1.mean()
+t1b['half_hours'] = nv.groupby('date').size()
+t1b['used_min_30'] = nv[nv.valid >= MIN_BACK].groupby('date').size(); t1b['used_min_90'] = nv[nv.valid >= 90].groupby('date').size()
+t1b[['used_min_30', 'used_min_90']] = t1b[['used_min_30', 'used_min_90']].fillna(0)
+pre = t1b[t1b.index < ROLL]; late = pre[pre.index >= PRE_LATE]; early = pre[pre.index < PRE_LATE]
+PRE_EARLY_LAB = f'{early.index[0].day}-{early.index[-1].day} Sep'; PRE_LATE_LAB = f'{late.index[0].day}-{late.index[-1].day} Sep'
+t1b.index = t1b.index.strftime('%d %b')
+show(t1b, 'Table 1b. Back-month coverage: valid bars (one-tick spread at the bar open) and half-hour windows that pass the window rule, by day',
+     {'valid_share': '{:.2f}', 'depth_valid_bars': '{:.1f}'}, default='{:,.0f}')
+print(f'ESZ8 before the roll: {pre.valid_bars.sum():,.0f} of {pre.session_bars.sum():,.0f} session bars are valid; {late.valid_bars.sum() / pre.valid_bars.sum():.0%} of the valid bars are from {PRE_LATE_LAB}.')
+print(f'Half hours used with the 30-bar rule: {pre.used_min_30.sum():.0f} of {pre.half_hours.sum():.0f} ({early.used_min_30.sum():.0f} from {PRE_EARLY_LAB}, {late.used_min_30.sum():.0f} from {PRE_LATE_LAB}); '
+      f'with a 90-bar rule: {pre.used_min_90.sum():.0f} ({early.used_min_90.sum():.0f} and {late.used_min_90.sum():.0f}).')
+
+#%% md
+**Reading Table 1b.** Before the roll the ESZ8 spread is often two ticks, so the one-tick filter keeps 21% to 70% of its session bars on 4-7 Sep and 84% to 98% on 10-13 Sep, and 64% of the valid pre-roll bars come from the second four days. With the 30-bar rule, 102 of the 104 pre-roll half hours enter the window regressions, 50 from 4-7 Sep and 52 from 10-13 Sep, so both halves of the period are represented. A 90-bar rule would keep 80, only 28 of them from 4-7 Sep; section 7 reports the main cross-contract estimate under both rules. The two halves are different books: depth on valid bars is 5 to 10 contracts in the first and 9 to 54 in the second. Results for ESZ8 before the roll are therefore also shown separately for 4-7 Sep and 10-13 Sep where the distinction matters. After the roll the filter is immaterial: ESU8 keeps 99% to 100% of its bars and all 65 half hours.
+
 #%% py
 # Figure 1: volume and depth migrate from ESU8 to ESZ8
 fig, ax = plt.subplots(1, 2, figsize=(11, 3.9))
-days = sorted(bars.date.unique()); xpos = {d: i for i, d in enumerate(days)}
+days = sorted(bars.date.drop_duplicates()); xpos = {d: i for i, d in enumerate(days)}
 for sym in ['ESU8', 'ESZ8']:
     a = vol[vol.sym == sym]; ax[0].plot([xpos[d] for d in a.date], a.vol / 1000, color=COL[sym], marker='o', ms=5)
     b = bars[bars.sym == sym].groupby('date').dep1.mean(); ax[1].plot([xpos[d] for d in b.index], b.values, color=COL[sym], marker='o', ms=5)
 ax[1].set_yscale('log')
 for a_, ttl, yl in [(ax[0], 'Session volume by contract', 'thousand contracts'), (ax[1], 'Mean best-level depth by contract (log scale)', 'contracts per side')]:
     a_.axvline(xpos[ROLL] - 0.5, color=INK2, lw=1, ls=(0, (4, 3))); a_.set_title(ttl); a_.set_ylabel(yl)
-    a_.set_xticks(range(0, len(days), 2)); a_.set_xticklabels([days[i].strftime('%d %b') for i in range(0, len(days), 2)])
+    a_.set_xticks(range(0, len(days), 2)); a_.set_xticklabels([days[i].strftime('%d') for i in range(0, len(days), 2)]); a_.set_xlabel('trading day, September 2018')
 ax[0].annotate('roll: ESZ8 out-trades ESU8', xy=(xpos[ROLL] - 0.5, ax[0].get_ylim()[1] * 0.97), xytext=(6, 0), textcoords='offset points', color=INK2, va='top')
-ax[0].text(xpos[days[2]], vol[(vol.sym == 'ESU8')].vol.iloc[2] / 1000 + 60, 'ESU8 (Sep 2018)', color=INK, ha='center')
-ax[0].text(len(days) - 1, vol[(vol.sym == 'ESZ8')].vol.iloc[-1] / 1000 + 60, 'ESZ8 (Dec 2018)', color=INK, ha='right')
+ax[0].text(0, vol[(vol.sym == 'ESU8')].vol.iloc[:8].min() / 1000 - 170, 'ESU8 (Sep 2018)', color=INK, ha='left')
+ax[0].text(len(days) - 1, vol[(vol.sym == 'ESZ8')].vol.iloc[-8:].min() / 1000 - 150, 'ESZ8 (Dec 2018)', color=INK, ha='right')
 ax[1].text(0.2, bars[bars.sym == 'ESZ8'].groupby('date').dep1.mean().iloc[0] * 1.35, 'ESZ8', color=INK); ax[1].text(0.2, bars[bars.sym == 'ESU8'].groupby('date').dep1.mean().iloc[0] * 1.3, 'ESU8', color=INK)
 fig.legend(handles=[mpl.lines.Line2D([], [], color=COL[s], marker='o', ms=5, label=s) for s in COL], loc='upper right', ncol=2, bbox_to_anchor=(0.99, 1.02))
-fig.suptitle('Figure 1. The September 2018 roll moves liquidity, not information, from one contract to the other', x=0.01, ha='left', fontsize=11, fontweight='bold')
+fig.suptitle('Figure 1. The September 2018 roll moves volume and depth from ESU8 to ESZ8 within a few days', x=0.01, ha='left', fontsize=11, fontweight='bold')
 fig.tight_layout(rect=(0, 0, 1, 0.94)); plt.show()
+
+#%% md
+**Reading Figure 1.** The left panel shows volume switching contracts on 14 Sep. The right panel, on a log scale, shows depth following volume: ESZ8 rises from 5 contracts a side on 7 Sep to 138 on 14 Sep, and ESU8 thins over the following week. This is the variation the analysis uses: on every day up to 20 Sep there are two books on the same index, with the same tick size and the same news, and with very different depth.

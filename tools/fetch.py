@@ -2,6 +2,7 @@
 import sys, os, time; sys.path.insert(0, os.path.dirname(__file__))
 from kx import *
 load_pipeline(); connect()
+os.makedirs(os.path.join(ROOT, 'cache'), exist_ok=True)      # cache/ is git-ignored, so a fresh clone does not have it
 t0 = time.time()
 dates = kx.q('{[h] (get h)"date"}', 'h')
 vol = kx.q('{[h;d] raze {[h;x] (get h)(volume;x)}[h] each d}', 'h', dates).pd().reset_index()

@@ -1,66 +1,112 @@
 #%% md
 ## 9. Forecasting depth: a simple model against machine learning
 
-The depth law turns a depth forecast into an impact forecast, so the forecasting problem a trader actually faces is: *what will best-level depth be over the next five minutes?* Five minutes is the interval at which the schedule in section 10 re-decides. The target is the log of average depth over the next 30 bars, $y_k=\log\big(\tfrac1{30}\sum_{j=0}^{29}D_{k+j}\big)$, and every predictor is known when bar $k$ opens:
+The depth law turns a depth forecast into an impact forecast, so the forecasting problem a trader actually faces is: *what will best-level depth be over the next five minutes?* Five minutes is the interval at which the schedule in section 10 re-decides.
 
-$$z_{k-1}=\big(\log D_{k-1},\ \log \bar D^{60s}_{k-1},\ \log AD_{k-1},\ \log AD^{(10)}_{k-1},\ QI_{k-1},\ \log(1+|\mathrm{OFI}^1_{k-1}|),\ \mathrm{TI}_{k-1},\ RV_{k-1},\ \text{minute of day}\big).$$
+**Target: the change in depth, not its level.** The level of depth differs between days and between contracts, and a model fitted to the level must extrapolate whenever depth leaves the range it was trained on. The schedule of section 10 also needs only the forecast relative to recent depth. The target is therefore the log of average depth over the next 30 bars minus the log of depth over the last five minutes,
+
+$$y_k=\log\Big(\tfrac1{30}\sum_{j=0}^{29}D_{k+j}\Big)-\log AD_{k-1},$$
+
+and the predictors, all known when bar $k$ opens, are expressed relative to the same $AD_{k-1}$ where they are depths:
+
+$$z_{k-1}=\Big(\log\frac{D_{k-1}}{AD_{k-1}},\ \log\frac{\bar D^{60s}_{k-1}}{AD_{k-1}},\ \log\frac{AD^{(10)}_{k-1}}{AD_{k-1}},\ QI_{k-1},\ \log(1+|\mathrm{OFI}^1_{k-1}|),\ \mathrm{TI}_{k-1},\ RV_{k-1},\ \text{minute of day}\Big).$$
+
+The forecast of the level is $\hat D_k=AD_{k-1}\,e^{\hat y_k}$.
 
 **Model ladder, simple to complex.**
-- **F0, persistence:** $\hat y_k=\log AD_{k-1}$, the average depth of the last five minutes. No parameters.
+- **F0, persistence:** $\hat y_k=0$, depth stays at its average of the last five minutes. No parameters.
 - **F1, ridge regression:** $\hat\theta=\arg\min_\theta\lVert y-Z\theta\rVert^2+\kappa\lVert\theta\rVert^2=(Z^\top Z+\kappa I)^{-1}Z^\top y$ on standardised predictors. Linear and fully interpretable.
 - **F2, gradient-boosted trees:** shallow trees (depth 3), which can pick up non-linearities and interactions at the cost of a model that must be interpreted indirectly.
 
-**Validation.** Models are fitted on training days. The ridge penalty $\kappa$ and the number of boosting rounds are chosen on validation days. Hold-out days are scored once. **Selection rule, fixed in advance:** the trading schedule uses F2 only if it beats F1 by at least two points of validation $R^2$; otherwise the simpler F1 is used.
+**Validation.** Models are fitted on training days. The ridge penalty $\kappa$ and the number of boosting rounds are chosen on validation days. Hold-out days are scored once. For each model we report the root-mean-square error, the mean error (forecast minus outcome, in log points, so a negative value means depth is under-predicted) and the skill against persistence, $1-\mathrm{MSE}/\mathrm{MSE}_{F0}$, each computed inside the sample being scored. We do not report an $R^2$ for the level of depth: it would mostly measure the difference in depth between days, which every model inherits from $AD_{k-1}$. **Selection rule, fixed in advance:** the trading schedule uses F2 only if its validation skill exceeds that of F1 by at least 0.02; otherwise the simpler F1 is used.
+
+**Two sets of extra rows.** Table 4 also shows the same two models fitted to the *level* of log depth with the predictors in levels, to show what the choice of target does. And it shows the two models refitted without the ten-level predictor. That last pair is a diagnostic added after the hold-out errors were seen; it explains a result and is not used for trading.
 
 #%% py
-FEATS = ['l10', 'l60', 'l300', 'lM', 'qi', 'aofi', 'lti', 'rv', 'tod']
-LABEL = {'l10': 'depth, last 10 s (log)', 'l60': 'depth, last 60 s (log)', 'l300': 'depth, last 300 s (log)', 'lM': '10-level depth, last 300 s (log)', 'qi': 'queue imbalance',
-         'aofi': 'previous-bar |OFI| (log)', 'lti': 'previous-bar trade imbalance', 'rv': 'realised variance, 300 s', 'tod': 'minute of day'}
+FEATS = ['r10', 'r60', 'rM', 'qi', 'aofi', 'lti', 'rv', 'tod']                                    # depth predictors are relative to depth over the last 300 s
+LEVELS = ['l10', 'l60', 'l300', 'lM', 'qi', 'aofi', 'lti', 'rv', 'tod']                           # the same predictors in levels (comparison rows only)
+NO10 = [c for c in FEATS if c != 'rM']                                                             # without the ten-level predictor (diagnostic rows only)
+LABEL = {'r10': 'depth, last 10 s / 300 s', 'r60': 'depth, last 60 s / 300 s', 'rM': 'ten-level / best-level depth', 'qi': 'queue imbalance',
+         'aofi': 'previous-bar |OFI|', 'lti': 'previous-bar trade imbalance', 'rv': 'realised variance, 300 s', 'tod': 'minute of day'}             # short names for Figure 4; z above gives the definitions
 F = bars[bars.role == 'front'].sort_values(['date', 'time']).copy()
-F['y'] = np.log(F.groupby('date').dep1.transform(lambda x: x[::-1].rolling(30).mean()[::-1]))     # target: next five minutes
 F['l10'] = np.log(F.d10); F['l60'] = np.log(F.d60); F['l300'] = np.log(F.ad); F['lM'] = np.log(F.adM); F['aofi'] = np.log1p(F.lofi.abs())
-F = F.dropna(subset=FEATS)
+F['r10'] = F.l10 - F.l300; F['r60'] = F.l60 - F.l300; F['rM'] = F.lM - F.l300
+F['y'] = np.log(F.groupby('date').dep1.transform(lambda x: x.iloc[::-1].rolling(30).mean().iloc[::-1])) - F.l300      # target: log depth over the next five minutes minus log depth over the last five
+F = F.dropna(subset=FEATS).copy()
 ftr, fva, fte = (F[(F.split == s) & F.y.notna()] for s in ('train', 'val', 'test'))
-ymu = ftr.y.mean()
-def score(y, p): return dict(RMSE=np.sqrt(((y - p) ** 2).mean()), R2=1 - ((y - p) ** 2).sum() / ((y - ymu) ** 2).sum())
+def score(d, p): e = p - d.y.values; return dict(RMSE=np.sqrt((e ** 2).mean()), bias=e.mean(), skill=1 - (e ** 2).sum() / (d.y.values ** 2).sum())
 
-alphas = [0.1, 1, 10, 100, 1000, 10000]
-ridges = {a: make_pipeline(StandardScaler(), Ridge(alpha=a)).fit(ftr[FEATS], ftr.y) for a in alphas}
-KAPPA = min(alphas, key=lambda a: score(fva.y, ridges[a].predict(fva[FEATS]))['RMSE']); F1 = ridges[KAPPA]
-gb = HistGradientBoostingRegressor(max_depth=3, learning_rate=0.06, max_iter=300, early_stopping=False, random_state=0).fit(ftr[FEATS], ftr.y)
-val_rmse = [np.sqrt(((fva.y - p) ** 2).mean()) for p in gb.staged_predict(fva[FEATS])]; ROUNDS = int(np.argmin(val_rmse)) + 1
-F2 = HistGradientBoostingRegressor(max_depth=3, learning_rate=0.06, max_iter=ROUNDS, early_stopping=False, random_state=0).fit(ftr[FEATS], ftr.y)
+ALPHAS = [0.1, 1, 10, 100, 1000, 10000]
+def ladder(cols, level=False):
+    """Ridge and boosted trees on the predictors `cols`, fitted on training days; penalty and boosting rounds chosen on validation days.
+    With level=True the target is the level of log depth. Returns the two models and the two choices."""
+    tgt = lambda d: d.y + d.l300 * level; mse = lambda p: ((tgt(fva) - p) ** 2).mean()
+    rd = {a: make_pipeline(StandardScaler(), Ridge(alpha=a)).fit(ftr[cols], tgt(ftr)) for a in ALPHAS}; ka = min(ALPHAS, key=lambda a: mse(rd[a].predict(fva[cols])))
+    gb = lambda n: HistGradientBoostingRegressor(max_depth=3, learning_rate=0.06, max_iter=n, early_stopping=False, random_state=0).fit(ftr[cols], tgt(ftr))
+    nr = int(np.argmin([mse(p) for p in gb(300).staged_predict(fva[cols])])) + 1
+    return rd[ka], gb(nr), f'penalty {ka:g}', f'{nr} rounds'
 
-preds = {'F0 persistence': lambda d: d.l300.values, 'F1 ridge': lambda d: F1.predict(d[FEATS]), 'F2 boosted trees': lambda d: F2.predict(d[FEATS])}
-t4 = pd.DataFrame({name: {**{f'val_{k}': v for k, v in score(fva.y, f(fva)).items()}, **{f'holdout_{k}': v for k, v in score(fte.y, f(fte)).items()}} for name, f in preds.items()}).T
-t4['holdout_skill_vs_F0'] = 1 - (t4.holdout_RMSE / t4.holdout_RMSE.iloc[0]) ** 2
-show(t4, f'Table 4. Forecasts of log average depth over the next five minutes (ridge penalty {KAPPA:g}, {ROUNDS} boosting rounds, both chosen on validation days)', default='{:.4f}')
+F1, F2, KAPPA, ROUNDS = ladder(FEATS); L1, L2, KL, RL = ladder(LEVELS, level=True); N1, N2, KN, RN = ladder(NO10)
+preds = {'F0 persistence': lambda d: np.zeros(len(d)), 'F1 ridge': lambda d: F1.predict(d[FEATS]), 'F2 boosted trees': lambda d: F2.predict(d[FEATS]),
+         'Target in levels: ridge': lambda d: L1.predict(d[LEVELS]) - d.l300.values, 'Target in levels: boosted trees': lambda d: L2.predict(d[LEVELS]) - d.l300.values,
+         'Without the 10-level predictor: ridge': lambda d: N1.predict(d[NO10]), 'Without the 10-level predictor: boosted trees': lambda d: N2.predict(d[NO10])}
+t4 = pd.DataFrame({name: {**{f'val_{k}': v for k, v in score(fva, f(fva)).items()}, **{f'holdout_{k}': v for k, v in score(fte, f(fte)).items()}} for name, f in preds.items()}).T
+t4.insert(0, 'chosen on validation days', ['', KAPPA, ROUNDS, KL, RL, KN, RN])
+show(t4, 'Table 4. Forecasts of the change in log depth over the next five minutes: root-mean-square error, mean error (forecast minus outcome) and skill against persistence, on validation and hold-out days', default='{:.4f}')
 
-# one paired comparison of the complex against the simple model, resampling hold-out windows
-d = pd.DataFrame({'wid': fte.wid.values, 'diff': (fte.y.values - F1.predict(fte[FEATS])) ** 2 - (fte.y.values - F2.predict(fte[FEATS])) ** 2}).groupby('wid')['diff'].agg(['sum', 'count'])
-bs = [(lambda i: d['sum'].values[i].sum() / d['count'].values[i].sum())(rng.integers(0, len(d), len(d))) for _ in range(2000)]
-gain_val = t4.loc['F2 boosted trees', 'val_R2'] - t4.loc['F1 ridge', 'val_R2']
+def paired(d, a, b, n=2000):
+    """Skill of forecast b minus skill of forecast a on sample d; 95% interval from resampling half-hour windows; days on which b has the lower squared error."""
+    e = pd.DataFrame({'wid': d.wid.values, 'date': d.date.values, 'g': (preds[a](d) - d.y.values) ** 2 - (preds[b](d) - d.y.values) ** 2, 's': d.y.values ** 2})
+    t = e.groupby('wid')[['g', 's']].sum().values; bs = [(lambda i: t[i, 0].sum() / t[i, 1].sum())(rng.integers(0, len(t), len(t))) for _ in range(n)]
+    return f"{t[:, 0].sum() / t[:, 1].sum():+.3f} (95% window-bootstrap interval {np.percentile(bs, 2.5):+.3f} to {np.percentile(bs, 97.5):+.3f}; ahead on {(e.groupby('date').g.sum() > 0).sum()} of {e.date.nunique()} days)"
+
+gain_val = t4.loc['F2 boosted trees', 'val_skill'] - t4.loc['F1 ridge', 'val_skill']
 USE = 'F2 boosted trees' if gain_val >= 0.02 else 'F1 ridge'
-print(f'Hold-out squared-error gain of F2 over F1: {d["sum"].sum() / d["count"].sum():.5f}  (95% window-bootstrap interval {np.percentile(bs, 2.5):.5f} to {np.percentile(bs, 97.5):.5f})')
-print(f'Validation R2 gain of F2 over F1: {gain_val:+.4f}  ->  the schedule uses {USE}')
-F['Dhat'] = np.exp(preds[USE](F))
+print(f'Validation skill of F2 minus F1: {gain_val:+.3f}  ->  the schedule uses {USE}')
+for lab, d, a, b in [('validation, F1 against F0', fva, 'F0 persistence', 'F1 ridge'), ('validation, F2 against F1', fva, 'F1 ridge', 'F2 boosted trees'), ('hold-out, F1 against F0', fte, 'F0 persistence', 'F1 ridge'),
+                     ('hold-out, F2 against F0', fte, 'F0 persistence', 'F2 boosted trees'), ('hold-out, F2 against F1', fte, 'F1 ridge', 'F2 boosted trees')]:
+    print(f'Difference in skill, {lab}: {paired(d, a, b)}')
+rM_day = F.groupby(['split', 'date']).rM.mean()
+print('Log ratio of ten-level depth per level to best-level depth, range of daily means: ' + '; '.join(f'{nm} {rM_day[s].min():.2f} to {rM_day[s].max():.2f}' for nm, s in [('training', 'train'), ('validation', 'val'), ('hold-out', 'test')]))
+print(f'Mean log depth over the last five minutes: training {ftr.l300.mean():.2f}, validation {fva.l300.mean():.2f}, hold-out {fte.l300.mean():.2f}; hold-out bars above the training maximum: {(fte.l300 > ftr.l300.max()).mean():.0%}')
+F['Dhat'] = F.ad * np.exp(preds[USE](F))                                                          # forecast of the level: depth over the last five minutes times the forecast change
 
 #%% md
-**Interpreting the two models.** For both models we measure permutation importance on the hold-out days: the rise in RMSE when one predictor is shuffled. For the boosted trees we also trace the partial dependence on depth over the last five minutes, $\mathrm{PD}(v)=\frac1N\sum_i \hat f(v, z_{i,-j})$, and set it beside the ridge model's straight line.
+**Reading Table 4.**
+
+*Validation days.* Both models beat persistence clearly: the skill is 0.277 for the ridge and 0.319 for the trees, and the ridge is ahead of persistence on 5 of 5 days (difference +0.277, 95% interval +0.197 to +0.341). The trees are 0.042 ahead of the ridge. That exceeds the 0.02 fixed in advance, so the schedule of section 10 uses F2, although the interval for the difference includes zero (−0.014 to +0.114).
+
+*Hold-out days.* Most of the advantage is gone. The skill is 0.036 for the ridge and 0.066 for the trees, both intervals include zero (−0.119 to +0.165 and −0.055 to +0.157), and each model is ahead of persistence on only 3 of the 6 days. The cause is a bias. Both models under-predict depth by about 8% on hold-out days (mean error −0.088 and −0.080 log points) after being unbiased on validation days (+0.005 and +0.011).
+
+*Where the bias comes from.* It comes from one predictor, the ratio of ten-level depth (average per level) to best-level depth. In logs its daily mean lies between 0.94 and 1.06 on every training and validation day and between 0.73 and 0.85 on every hold-out day. On training days a book that is deep behind the best quotes, relative to the best level, tends to be followed by rising best-level depth, and both models learn that (Figure 4). On hold-out days they read the lower ratio as a sign that depth is about to fall. The last two rows confirm it: refitted without that predictor the two models have a hold-out mean error of +0.002 and +0.001 and a hold-out skill of 0.155 and 0.184, at the price of a lower validation skill (0.142 and 0.202). Those rows were added after the hold-out errors were seen and are not used for trading. They show that the predictor behind much of the validation skill (0.277 against 0.142 for the ridge) did not carry over to the hold-out days.
+
+*Trees against ridge, and the role of the target.* Fitted to the level of log depth, the trees fail on hold-out days (skill −0.354, mean error −0.117). Mean log depth is 5.40 there against 5.10 on training days, 8% of hold-out bars lie above the training maximum, and a tree cannot predict a level it has never seen. Fitted to the change in depth, the trees have no level to extrapolate and are slightly ahead of the ridge on both samples, +0.042 on validation and +0.030 on hold-out days, neither difference being distinguishable from zero (hold-out interval −0.053 to +0.128). The ridge is nearly the same model under either target (hold-out skill 0.019 in levels and 0.036 in changes). Once the target is the change in depth, the choice between a linear model and trees matters little. What limits both is a predictor whose distribution shifted between the validation and the hold-out days.
+
+**Interpreting the two models.** For both models we measure permutation importance on the hold-out days: the rise in RMSE when one predictor is shuffled. We also trace the partial dependence of each forecast on the predictor both models rely on most, the ratio of ten-level depth per level to best-level depth, $\mathrm{PD}(v)=\frac1N\sum_i \hat f(v, z_{i,-j})$, and mark where that ratio lay on training and on hold-out days.
 
 #%% py
-# Figure 4: what the two forecasting models use
+# Figure 4: what the two forecasting models use, and where the predictor they rely on most lies on training and hold-out days
 imp = {name: permutation_importance(m, fte[FEATS], fte.y, scoring='neg_root_mean_squared_error', n_repeats=5, random_state=0).importances_mean for name, m in [('F1 ridge', F1), ('F2 boosted trees', F2)]}
 order = np.argsort(imp['F2 boosted trees'] + imp['F1 ridge']); yb = np.arange(len(FEATS)); bh = 0.36
-fig, ax = plt.subplots(1, 2, figsize=(11, 4.2), gridspec_kw={'width_ratios': [1.25, 1]})
+fig, ax = plt.subplots(1, 2, figsize=(11, 4.2), gridspec_kw={'width_ratios': [1.1, 1]})
 ax[0].barh(yb + bh / 2 + 0.01, imp['F1 ridge'][order], bh, color=INK2, label='F1 ridge'); ax[0].barh(yb - bh / 2 - 0.01, imp['F2 boosted trees'][order], bh, color=AQUA, label='F2 boosted trees')
-ax[0].set_yticks(yb); ax[0].set_yticklabels([LABEL[FEATS[i]] for i in order], color=INK); ax[0].set_xlabel('rise in hold-out RMSE when the predictor is shuffled (log points)')
-ax[0].set_title('Permutation importance'); ax[0].legend(loc='lower right'); ax[0].grid(axis='y', visible=False)
-grid = np.linspace(*np.percentile(fte.l300, [2, 98]), 40)
+ax[0].set_yticks(yb); ax[0].set_yticklabels([LABEL[FEATS[i]] for i in order], color=INK); ax[0].set_xlabel('rise in hold-out RMSE when shuffled')
+ax[0].set_title('Permutation importance on hold-out days'); ax[0].legend(loc='lower right'); ax[0].grid(False, axis='y')
+grid = np.linspace(min(ftr.rM.quantile(0.02), fte.rM.quantile(0.02)), max(ftr.rM.quantile(0.98), fte.rM.quantile(0.98)), 40)
 base = fte[FEATS].iloc[::10].copy()
-pd_gb = np.array([F2.predict(base.assign(l300=g)).mean() for g in grid]); pd_rg = np.array([F1.predict(base.assign(l300=g)).mean() for g in grid])
-ax[1].plot(np.exp(grid), np.exp(pd_rg), color=INK2, label='F1 ridge'); ax[1].plot(np.exp(grid), np.exp(pd_gb), color=AQUA, label='F2 boosted trees')
-ax[1].set_xscale('log'); ax[1].set_yscale('log'); ax[1].set_xlabel('depth over the last five minutes (contracts)'); ax[1].set_ylabel('predicted depth, next five minutes (contracts)')
-ax[1].set_title('Partial dependence on depth over the last five minutes'); ax[1].legend(loc='upper left')
-fig.suptitle('Figure 4. Both models lean on recent depth; the trees add little that the linear model misses', x=0.01, ha='left', fontsize=11, fontweight='bold')
+pd_gb = np.array([F2.predict(base.assign(rM=g)).mean() for g in grid]); pd_rg = np.array([F1.predict(base.assign(rM=g)).mean() for g in grid])
+ax[1].plot(np.exp(grid), pd_rg, color=INK2, label='F1 ridge'); ax[1].plot(np.exp(grid), pd_gb, color=AQUA, label='F2 boosted trees')
+ax[1].axhline(0, color='#bbbbbb', lw=0.8); y0 = ax[1].get_ylim()[0]
+for d_, lab_, yy in [(ftr, 'training days', y0 - 0.02), (fte, 'hold-out days', y0 - 0.11)]:                    # where the ratio lay: 5th to 95th percentile and median
+    lo, hi = np.exp(d_.rM.quantile([0.05, 0.95])); ax[1].plot([lo, hi], [yy, yy], color=INK, lw=3, solid_capstyle='butt'); ax[1].plot([np.exp(d_.rM.median())], [yy], marker='o', ms=5, mfc='white', mec=INK, ls='')
+    ax[1].annotate(lab_, xy=(lo, yy), xytext=(0, 5), textcoords='offset points', va='bottom', color=INK, fontsize=8.5)
+ax[1].set_xlabel('ten-level / best-level depth'); ax[1].set_ylabel('predicted change in log depth')
+ax[1].set_title('Partial dependence: ten-level ratio'); ax[1].legend(loc='upper left')
+fig.suptitle('Figure 4. Both forecasts lean on the ten-level depth ratio, which is lower on hold-out days', x=0.01, ha='left', fontsize=11, fontweight='bold')
 fig.tight_layout(rect=(0, 0, 1, 0.94)); plt.show()
+pdm = lambda m, d_: m.predict(base.assign(rM=d_.rM.median())).mean()
+print(f'Median ratio of ten-level depth per level to best-level depth: training days {np.exp(ftr.rM.median()):.2f}, hold-out days {np.exp(fte.rM.median()):.2f}; '
+      f'partial dependence at those medians (predicted change in log depth): F1 {pdm(F1, ftr):+.3f} and {pdm(F1, fte):+.3f}, F2 {pdm(F2, ftr):+.3f} and {pdm(F2, fte):+.3f}')
+
+#%% md
+**Reading Figure 4.** *Left.* On hold-out days both models lean on the ten-level ratio far more than on anything else. The two short-horizon depth ratios follow, and for the trees the minute of day. Queue imbalance, order flow, trade imbalance and realised variance add almost nothing. Permutation importance measures how much a model leans on a predictor, not whether leaning on it helps: the ten-level ratio is also the source of the hold-out bias in Table 4. *Right.* Both forecasts rise with the ratio. The trees stay close to the ridge, which is a straight line in logs, and differ mainly by flattening at the low end. The two horizontal bars mark where the ratio lay, from its 5th to its 95th percentile with the median as a dot: the median is 2.71 on training days and 2.31 on hold-out days. At those two medians the ridge predicts a change in log depth of +0.009 and −0.070 and the trees +0.006 and −0.083. The shift in the ratio alone therefore lowers both forecasts by 0.08 to 0.09, which is the size of the hold-out mean error of Table 4.

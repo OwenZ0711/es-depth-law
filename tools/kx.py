@@ -12,4 +12,7 @@ def connect(port=5001, name='h', timeout_ms=30000):
         raise SystemExit('connect failed: ' + type(e).__name__ + ' ' + str(e).replace(p, '***').replace(u, '<id>')[:200])
 
 def load_pipeline():
-    kx.q('{system "l ",x}', os.path.join(ROOT, 'q', 'pipeline.q').encode())
+    # q's load command cannot take a path that contains a space, so load by relative path from the repository root
+    cwd = os.getcwd(); os.chdir(ROOT)
+    try: kx.q('system "l q/pipeline.q"')
+    finally: os.chdir(cwd)
