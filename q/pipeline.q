@@ -70,3 +70,10 @@ flatten:{[t]
  M:count first t`ofi;
  f:{[t;c;p;M] flip (`$p,/:string 1+til M)!flip t c};
  (delete ofi,ofinpc from t),'f[t;`ofi;"o";M],'f[t;`ofinpc;"n";M]}
+
+/ ## olsw
+/ The first-stage regression of section 7 in q: OLS of dP on ofi1 with an intercept, one row per date, contract and half-hour window.
+/ slope = cov(ofi1;dP) % var ofi1 and R2 = squared correlation (cov, var and cor are population moments, so the ratio is the OLS slope).
+/ The where clause is the valid-bar filter of section 6: session from 13:30 UTC, one-tick spread at the bar open, dP and lagged depth not null.
+/ n: valid bars in the window;  AD: window depth, the mean of bar depth over the same valid bars
+olsw:{[t] select n:count i,beta:(ofi1 cov dP)%var ofi1,r2:{x*x} ofi1 cor dP,AD:avg dep1 by date,sym,win from t where time.minute>=13:30,spr=1f,not null dP,not null ad}

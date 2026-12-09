@@ -67,6 +67,29 @@ print('Average depth per level over ten levels, relative to best-level depth: ' 
 3. *The fit is not produced by counting price moves as flow.* With price-changing events removed the front-month $R^2$ falls by about five points, from 0.834 to 0.786. CKS note this possibility for their own regressions and report that their fit weakens but survives when such events are removed; the same holds here.
 4. *The slope rises as depth falls, less than one for one.* It is 1.6 ticks per 1,000 contracts at a depth of 196, 3.2 at 87, 11.5 at 26 and 33.8 at 8. The product $c_i$ is 0.30 in the front month and 0.20 to 0.27 in the back months, well below the stylised 0.5. One reason is printed in the last line: the book is not flat. Average depth per level over ten levels is 2.6 times the best-level depth in the front month and 7.9 times in ESZ8 before the roll, so a price move meets more depth behind the best quotes than a flat book would offer.
 
+#%% md
+**The same first stage in q.** The window regression needs only first and second moments, so it can be run in q directly on the bar table. For window $i$ with valid bars $k=1..n_i$,
+
+$$\hat\beta_i=\frac{\mathrm{cov}_i(\mathrm{OFI}^1,\Delta P)}{\mathrm{var}_i(\mathrm{OFI}^1)},\qquad R^2_i=\mathrm{cor}_i(\mathrm{OFI}^1,\Delta P)^2,\qquad AD_i=\frac{1}{n_i}\sum_{k=1}^{n_i}D_k ,$$
+
+where the moments are taken over the window's valid bars. q's `cov` and `var` both divide by $n_i$, so their ratio is the OLS slope of the regression with an intercept, and with one regressor the squared correlation is its $R^2$. `olsw` computes $n_i$, $\hat\beta_i$, $R^2_i$ and $AD_i$ by date, contract and half-hour window on the q table `bars`. Its `where` clause is the valid-bar filter of section 6: in session from 13:30 UTC, a one-tick spread at the bar open, and $\Delta P_k$ and $AD_{k-1}$ not null. The q cell shows the first five rows of the result and passes it to pandas. The cell after it compares the q table with the Python table `W` behind Table 2 over the windows both contain: `W` keeps the windows that pass the window rule, while the q table keeps every window with a valid bar. It prints the largest absolute differences; differences at the level of floating-point rounding mean that the two implementations compute the same regression. When the development cache is in use there is no q table and the check is skipped.
+
+#%% q
+#include olsw
+if[not .pykx.qeval "HAVE";qw:0!olsw bars;.pykx.set[`qw] .pykx.topd qw]
+$[.pykx.qeval "HAVE";"development cache in use: there is no q table, so the regression in q is skipped";5#qw]
+
+#%% py
+# q against Python: the first-stage window regressions behind Table 2
+if globals().get('qw') is None: print('q regression check skipped (development cache in use)')
+else:
+    QW = qw.copy(); QW['wid'] = pd.to_datetime(QW['date']).dt.strftime('%m%d') + QW['sym'].astype(str) + pd.to_datetime(QW['win']).dt.strftime('%H%M')
+    cmp_ = W[['wid', 'n', 'beta', 'r2', 'AD']].merge(QW[['wid', 'n', 'beta', 'r2', 'AD']], on='wid', suffixes=('', '_q'))
+    print(f'Half-hour windows: {len(QW)} in the q table, {len(W)} in the Python table W, {len(cmp_)} in both')
+    print(f'Largest absolute difference over the windows in both: slope {1000 * np.abs(cmp_.beta - cmp_.beta_q).max():.1e} ticks per 1,000 contracts, R2 {np.abs(cmp_.r2 - cmp_.r2_q).max():.1e}, '
+          f'window depth {np.abs(cmp_.AD - cmp_.AD_q).max():.1e} contracts, valid bars {int(np.abs(cmp_.n - cmp_.n_q).max())}')
+
+#%% md
 **Trades against limit orders.** CKS assume a single $\beta$ for all event types. Splitting best-level flow into trades and net limit-order activity,
 
 $$\Delta P_k=\alpha+\beta_T\,\mathrm{TI}_k+\beta_L\,\mathrm{NLF}_k+\varepsilon_k,\qquad H_0:\ \beta_T=\beta_L ,$$
@@ -99,7 +122,11 @@ print(f"Correlation of trade imbalance and net limit-order flow: {np.corrcoef(fb
 #%% md
 **Reading Table 2b.** In the baseline, trades and limit orders have almost the same coefficient, 1.51 against 1.49 ticks per 1,000 contracts, and equality is not rejected ($p=0.75$). The result depends on the specification. When both flows are divided by lagged depth the fit improves ($R^2$ 0.857 against 0.790) and the coefficient on trades is 12% larger than the one on limit orders; equality is rejected ($t=3.03$, $p=0.007$). Half hour by half hour the average coefficients are again equal (ratio 0.99, $p=0.69$), but equality is rejected in 23% of the individual half hours, about as often in one direction (10.5%) as in the other (12.6%). The evidence therefore supports *no systematic difference* between trades and limit orders, with a ratio between 0.99 and 1.12 depending on the specification. It does not support the stronger statement that the two have the same impact: the single-slope assumption of CKS is not rejected on average, which is less than confirmed. This test and the `R2_TI` comparison of Table 2 impose the same restriction, a zero coefficient on trade imbalance once OFI is in the regression, so they are one piece of evidence and not two.
 
-**The depth elasticity, estimated three ways.** The second stage across front-month windows mixes two sources of variation in depth: movements within a day and differences between days. We therefore report it pooled, with day fixed effects (variation within the day only), with half-hour-of-day fixed effects (the same clock time on different days), and with both. Fixed effects enter as dummy variables, and the $R^2$ of those rows is the within $R^2$. Each split is also shown on its own. The third estimate does not use time at all: for each half hour in which both contracts pass the window rule,
+**The depth elasticity, estimated three ways.** The second stage across front-month windows mixes two sources of variation in depth: movements within a day and differences between days. We therefore report it pooled, with day fixed effects (variation within the day only), with half-hour-of-day fixed effects (the same clock time on different days), and with both. Fixed effects enter as dummy variables. For the window on day $d$ in half hour of the day $h$ the full specification is
+
+$$\log\hat\beta_{d,h}=a_d+g_h-\lambda\log AD_{d,h}+u_{d,h},$$
+
+with a day effect $a_d$ and a half-hour-of-day effect $g_h$; the day row keeps $a_d$ only, the half-hour row $g_h$ only, and the pooled row replaces both by the constant $\log c$. The $R^2$ of the fixed-effect rows is the within $R^2$. Each split is also shown on its own. The third estimate does not use time at all: for each half hour in which both contracts pass the window rule,
 
 $$\log\frac{\hat\beta^{U}_i}{\hat\beta^{Z}_i}=a-\lambda_X\log\frac{AD^{U}_i}{AD^{Z}_i}+u_i ,$$
 
@@ -183,7 +210,7 @@ for sym in ['ESU8', 'ESZ8']:
 xg = np.geomspace(W.AD.min() * 0.8, W.AD.max() * 1.2, 50)
 ax[0].plot(xg, 1000 * LS['c'] * xg ** (-LS['lam']), color=INK, lw=2, zorder=4)
 ax[0].plot(xg, 1000 * 0.5 / xg, color=INK2, lw=1.2, ls=(0, (4, 3)), zorder=2)
-ax[0].set_xscale('log'); ax[0].set_yscale('log'); ax[0].set_xlabel('window depth $AD_i$ (contracts per side)'); ax[0].set_ylabel('impact slope (ticks per 1,000)')
+ax[0].set_xscale('log'); ax[0].set_yscale('log'); ax[0].set_xlabel('window depth $AD_i$ (contracts per side)'); ax[0].set_ylabel('impact slope (ticks per 1,000 contracts)')
 ax[0].set_title('Impact slope against depth,\none point per half-hour window')
 ax[0].annotate(f"front-month fit, all days:\n$\\beta$ = {LS['c']:.2f} / AD$^{{{LS['lam']:.2f}}}$", xy=(xg[30], 1000 * LS['c'] * xg[30] ** (-LS['lam'])), xytext=(0.98, 0.68), textcoords='axes fraction', ha='right', va='center', arrowprops=dict(arrowstyle='-', color=INK2, lw=0.8))
 ax[0].annotate('stylised book: 1/(2 AD)', xy=(xg[8], 1000 * 0.5 / xg[8]), xytext=(14, 14), textcoords='offset points', color=INK2, arrowprops=dict(arrowstyle='-', color=INK2, lw=0.8))

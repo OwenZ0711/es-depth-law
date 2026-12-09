@@ -15,12 +15,31 @@ MSCF 46982 Market Microstructure and Algorithmic Trading, final paper notebook.
 
 **Data.** CME Level 2 market depth for E-mini S&P 500 futures, September 2018, read from the course kdb+ database when the notebook runs. The notebook writes nothing to disk.
 
-**Extra packages.** None. No package is needed beyond the course environment. The notebook imports `pykx`, `keyring`, `numpy`, `pandas`, `matplotlib`, `statsmodels` and `scikit-learn`. A full run takes about three minutes, most of it server queries.
+**Extra packages.** None. No package is needed beyond the course environment. The notebook imports `pykx`, `keyring`, `numpy`, `pandas`, `matplotlib`, `statsmodels` and `scikit-learn`. A full run takes about three minutes, most of it server queries. It was tested with Python 3.14, pykx 4.1, pandas 2.3, numpy 2.4, statsmodels 0.14, scikit-learn 1.8 and matplotlib 3.10.
+
+**Reading the notebook next to the paper.** The six-page paper numbers its tables and figures separately:
+
+| Paper | This notebook |
+|---|---|
+| Figure 1 | Figure 2 |
+| Figure 2 | Figure 5 |
+| Table 1, panels A and B | Table 3a, panels A and B |
+| Table 2 | Table 3b, panel C (fit) and panel B (calibration) |
+| Table 3, panel A | Table 7, panel A |
+| Table 3, panel B | Table 6, Table 7, panel B, and the line printed under it |
+| Table 3, panel C | Table 5, panel B |
+
+Some symbols differ as well. The paper's local share $\ell$ is $\phi$ in section 11, and its split cost $g_\ell(w)$ is $c_\phi(w)$. Its ridge penalty $\eta$ and ridge coefficients $\gamma$ are $\kappa$ and $\theta$ in section 9. Its blocks $r=1..N$ are $b=1..B$ in section 10. Its best quotes $P^{\mathrm{bid}}_n, P^{\mathrm{ask}}_n$ and mid price $p_t$ are $b^1_n, a^1_n$ and $m_t$ here, and its principal-component weights $\omega_1$ and scaled flows $\xi$ are $w_1$ and $x$ in section 8.
+
+**Symbols used more than once.** Each is defined again where it appears. $\phi$ is the calibration coefficient in section 8 and the local share of impact in section 11. $\kappa$ is the ridge penalty in section 9 and the child size per bar in section 11. $\theta$ is the parameter vector of the Wald test in section 8, the ridge coefficients in section 9 and the label of the two cost bounds in section 10 ($\theta=0$ transient, $\theta=1$ permanent). $M$ is the number of book levels in sections 2 to 5 and a market order in the stylised book of section 7. $w$ is a principal-component weight in section 8 and the share sent to the back month in section 11, and the subscript $b$ is a block in section 10 and the back month in section 11. In the code `W` is the table of half-hour windows; in the text of section 8 $W$ is the Wald statistic.
 
 #%% py0
 import os
 os.environ['PYKX_JUPYTERQ'] = 'true'
 import pykx as kx
+
+#%% md
+**Setup.** The cell above switches PyKX to q-first mode: from here on a cell is q unless it starts with `%%py`. The next cell holds the imports, a table printer (`show`), a helper for Wald and $t$ tests (`lin_test`), the keyring lookup (`get_user_pass`) and one plotting style for all figures.
 
 #%% py
 import os, time, warnings
@@ -107,12 +126,22 @@ if[not (t1~0 6 2 -8f)&(t2~(0 0f;3 0f;2 8f;-2 -8f))&t3~(0 0f;3 0f;1 9f;-3 -9f);'"
 
 Pulling tens of millions of book events to the client would be slow, so the aggregation runs where the data lives. The function `chunk` handles one half-hour of one contract and returns one row per 10-second bar $k$ (bar open $t_{k-1}$, bar close $t_k$):
 
-- $\mathrm{OFI}^m_k$ for $m=1..M$ (a vector), and $\mathrm{OFI}^{NPC,m}_k$, the same sums restricted to events that leave both best prices unchanged;
+- $\mathrm{OFI}^m_k$ for $m=1..M$ (a vector), and its price-preserving part, the same sum restricted to events that leave both best prices unchanged, $\mathrm{OFI}^{NPC,m}_k=\sum_{t_{k-1}\le\tau_n<t_k}e^m_n\,\mathbf{1}\{b^1_n=b^1_{n-1},\ a^1_n=a^1_{n-1}\}$ (the flag looks at the two best prices, for every level $m$);
 - the book state at the bar open, taken from the last event at or before $t_{k-1}$: best bid and ask $b^1,a^1$ and their sizes $B^1,A^1$;
-- bar depth $D_k=\frac{1}{10}\sum_{j=0}^{9}\tfrac12\big(B^1_{t_{k-1}+j}+A^1_{t_{k-1}+j}\big)$, the average of ten 1-second as-of samples (found with `bin`), and the $M$-level analogue;
+- bar depth $D_k=\frac{1}{10}\sum_{j=0}^{9}\tfrac12\big(B^1_{t_{k-1}+j}+A^1_{t_{k-1}+j}\big)$, the average of ten 1-second as-of samples (found with `bin`), and its $M$-level analogue, the average depth per level and side, $D^{(M)}_k=\frac{1}{10}\sum_{j=0}^{9}\frac{1}{2M}\sum_{m=1}^{M}\big(B^m_{t_{k-1}+j}+A^m_{t_{k-1}+j}\big)$;
 - signed trade flow $\mathrm{TI}_k=\sum_{j\in k}d_jv_j$ with $d_j=+1$ for a buy aggressor and $-1$ for a sell aggressor. CME reports the aggressor, so no trade-signing rule is needed. Trades with no aggressor are kept apart as $U_k$.
 
 Each chunk reads 30 seconds before its start so the first event and the first sample have a previous book state; if that seed is empty, or the half hour has no book event at all, the function stops with an error instead of borrowing a later event or returning a short day. `day` stacks 14 chunks, 13:00-20:00 UTC (08:00-15:00 Chicago); the first half hour only warms up the lagged features.
+
+**What is new in the q code.** The q code was written for this project. Six features of it carry the analysis:
+1. *One function for one level or ten.* `ofi` applies the three-case rule with atomic arithmetic on nested vectors, so the same lines serve the best level and all ten levels, with no loop over levels.
+2. *A price-preserving flag at event level.* `chunk` marks every event that leaves both best prices unchanged and returns two sums per bar, all flow and the flagged flow. Bars cannot be split this way after aggregation, and this split is what lets section 8 measure the rank shift in multi-level OFI.
+3. *As-of depth over ten levels.* The book is sampled on a 1-second grid with `bin` (the last event at or before each second), at the best level and averaged over all ten levels.
+4. *Computation where the data lives.* The functions are passed to the server as arguments over IPC, `h(day;chunk;ofi;d;s;M)`, so the events are reduced to 80,640 bars on the server in 32 calls and only bars cross the network.
+5. *Tests and guards.* `ofi` is checked against three hand-computed cases (section 2), and `chunk` signals an error when a half hour or its seed event is missing, so a gap in the data cannot pass unnoticed.
+6. *Lags that respect the sample.* `features` (section 5) builds every lagged variable with `prev` by date and contract, so no lagged feature crosses a day or uses anything after the bar opens.
+
+The analysis itself is not left to Python alone: the first-stage regression of section 7 is also run in q on the bar table (`olsw`) and checked against the Python result.
 
 #%% q
 #include chunk
@@ -138,7 +167,7 @@ v:`date`sym xasc update front:first sym by date from `vol xdesc v
 roll:exec first date from v where front=`ESZ8
 lastu:exec last date from v where sym=`ESU8
 .pykx.set[`vol] .pykx.topd v
-show `roll`lastESU8`unsignedVolume!(roll;lastu;exec sum unone from v)
+`roll`lastESU8`unsignedVolume!(roll;lastu;exec sum unone from v)
 exec (`ESU8`ESZ8)#sym!vol by date:date from v
 
 #%% md
@@ -151,7 +180,7 @@ exec (`ESU8`ESZ8)#sym!vol by date:date from v
 | Target | $\Delta P_k=(m_{t_k}-m_{t_{k-1}})/\delta$ | bar close |
 | Net limit-order flow | $\mathrm{NLF}_k=\mathrm{OFI}^1_k-\mathrm{TI}_k$ | bar close |
 | Ex-ante depth | $AD_{k-1}=\frac{1}{30}\sum_{j=1}^{30}D_{k-j}$ (the 300 s before the bar opens) | bar open |
-| Lagged depth | $D_{k-1}$ (10 s), $\frac16\sum_{j=1}^{6}D_{k-j}$ (60 s), and $AD^{(M)}_{k-1}$ for $M$ levels | bar open |
+| Lagged depth | $D_{k-1}$ (10 s), $\frac16\sum_{j=1}^{6}D_{k-j}$ (60 s), and for $M$ levels $AD^{(M)}_{k-1}=\frac{1}{30}\sum_{j=1}^{30}D^{(M)}_{k-j}$ | bar open |
 | Queue imbalance | $QI_{k-1}=(B^1-A^1)/(B^1+A^1)$ at the bar open | bar open |
 | Spread | $s=(a^1-b^1)/\delta$ at the bar open, in ticks (the one-tick filter of section 6 uses this value only) | bar open |
 | Lagged flow | $\mathrm{OFI}^1_{k-1}$, $\mathrm{TI}_{k-1}$ | bar open |
@@ -159,6 +188,8 @@ exec (`ESU8`ESZ8)#sym!vol by date:date from v
 | Ex-ante half-spread | $h_{k-1}=\frac{1}{30}\sum_{j=1}^{30}\tfrac12 s_{k-j}$, with $s$ the spread in ticks at each bar open | bar open |
 
 **Lag convention.** $\Delta P_k$, $\mathrm{OFI}_k$, $\mathrm{TI}_k$ and $D_k$ are contemporaneous and are used only in explanatory regressions. Every quantity used in a forecast or a trading decision is either built with `prev` or read from the book at the bar open (the spread and the queue imbalance), so it uses nothing that happens after the bar opens.
+
+`flatten` then expands the two 10-vectors of each bar into flat columns, `o1..o10` for $\mathrm{OFI}^m_k$ and `n1..n10` for $\mathrm{OFI}^{NPC,m}_k$, so that the table converts to pandas.
 
 #%% q
 #include features

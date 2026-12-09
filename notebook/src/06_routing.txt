@@ -98,7 +98,7 @@ with $\phi=1$. If instead both mids follow one common price, the basis does not 
 $$c_\phi(w)=(1-w)\,h_f+w\,h_b+\frac{\kappa}{2}\Big[(1-\phi)\,\beta_f+\phi\big(\beta_f(1-w)^2+\beta_bw^2\big)\Big],$$
 which is the separable benchmark at $\phi=1$. The front-only cost $c_\phi(0)$ does not depend on $\phi$, so the saving against FRONT ONLY is
 $$S_\phi(w)=\phi\,\frac{\kappa}{2}\Big[\beta_f-\beta_f(1-w)^2-\beta_bw^2\Big]-w\,(h_b-h_f).$$
-- **Local part only:** $\phi=\hat\phi$ from (b), set to zero if negative. Only the part of impact that moves the basis can be diversified.
+- **Local part only:** $\phi=\hat\phi$ from (b), set to zero if negative. Only the part of impact that moves the basis can be diversified. The local share is estimated on these same windows; it enters the charge and the split chosen with hindsight, never an ex-ante schedule.
 - **Common impact:** $\phi=0$. The split saves no impact and pays the extra spread on the share sent to the back month.
 
 Panel B charges every schedule of Table 6 under the three rules, together with the best split that could be chosen with hindsight under each rule (under the separable rule this is the ORACLE). Both alternatives let a contract move the common price by the same amount in either book. If a contract in the thin book moved it by more, the split would do worse than under either rule; one printed line gives that case, taking the four coefficients of (c) at face value. Panel C sets the child orders against the displayed queue, which section 10 could ignore and this section cannot.
@@ -177,7 +177,7 @@ kap10 = 0.10 * vol_hh / K; w10 = splits(PAIR, kap10); byday = PAIR.assign(law=w1
 dd = list(byday.index); xd = np.arange(len(dd))
 ax[0].plot(xd, 100 * byday.oracle, color=INK2, marker='o', ms=5, label='ORACLE (realised slopes)'); ax[0].plot(xd, 100 * byday.law, color=AQUA, marker='o', ms=5, label='LAW (lagged depth)')
 ax[0].axvline(dd.index(ROLL) - 0.5, color=INK2, lw=1, ls=(0, (4, 3))); ax[0].annotate('roll', xy=(dd.index(ROLL) - 0.5, 2), xytext=(5, 0), textcoords='offset points', color=INK2)
-ax[0].set_xticks(xd[::2]); ax[0].set_xticklabels([dd[i].strftime('%d %b') for i in xd[::2]]); ax[0].set_ylabel('share of parent (%)'); ax[0].set_ylim(0, None)
+ax[0].set_xticks(xd[::2]); ax[0].set_xticklabels([dd[i].strftime('%d %b') for i in xd[::2]]); ax[0].set_xlabel('trading day, September 2018'); ax[0].set_ylabel('share of parent (%)'); ax[0].set_ylim(0, None)
 ax[0].set_title('Separable benchmark: share sent to the back month\n(parent = 10% of half-hour volume)'); ax[0].legend(loc='upper left', fontsize=8.5)
 shares = np.geomspace(0.002, 0.3, 40); kaps = shares * vol_hh / K
 curves = np.array([[sav(splits(post, k_)['LAW'], k_, post, f).mean() for f in (1.0, PHI[POST], 0.0)] for k_ in kaps])

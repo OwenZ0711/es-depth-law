@@ -57,13 +57,14 @@ The regressions follow Cont, Kukanov and Stoikov (2014). A depth exponent below 
 | `notebook/es_depth_law.ipynb` | The executed notebook (q cells and Python cells, PyKX q-first mode) |
 | `notebook/es_depth_law.html` | HTML export of the executed notebook |
 | `notebook/src/*.txt` | Notebook source, one file per group of sections (`01_data` to `07_conclusion`) |
-| `q/pipeline.q` | The q functions: event-level multi-level OFI, server-side bar aggregation, features |
+| `q/pipeline.q` | The q functions: event-level multi-level OFI, server-side bar aggregation, features, and the per-window regression in q (`olsw`). The build copies them into the notebook, which never loads this file |
 | `paper/` | The six-page write-up: `paper.tex`, `paper.pdf`, the shared `preamble.tex` and `figs/` |
 | `requirements.txt` | Python packages of the course environment |
 | `tools/set_credentials.py` | Stores the course kdb+ login in the system keyring (run once per machine) |
 | `tools/check_env.py` | Checks Python, packages, the PyKX licence, the stored login and the connection to the server |
 | `tools/run_all.py` | Builds the notebook from source, executes it against the course database and exports HTML; `--paper` also builds `paper/paper.pdf` |
 | `tools/build_nb.py` | Assembles the notebook from `notebook/src` and `q/pipeline.q` |
+| `tools/make_submission.py` | Checks the three files to hand in and zips them into `dist/`; `--test` also runs the notebook alone in an empty folder |
 | `tools/fetch.py`, `tools/dev_run.py`, `tools/dev_test.py`, `tools/kx.py` | Development helpers (local cache, offline runs of the Python cells, q unit tests) |
 
 ## Quick start for teammates
@@ -95,9 +96,23 @@ For work on the Python cells without the server, `python tools/fetch.py` writes 
 
 CME Level 2 market depth for ES futures, September 2018, served from the course kdb+ database. **No market data is stored in this repository.** The notebook pulls what it needs at run time and writes nothing to disk. The optional development cache (`cache/`, created by `tools/fetch.py` or by running with `ES_OFI_CACHE=1`) is git-ignored. It holds licensed data: it must not be copied or shared, and it must be deleted when the course ends.
 
+## What to hand in
+
+Exactly three files, which `python tools/make_submission.py` checks and zips into `dist/es_depth_law_submission.zip`:
+
+| File | Source in this repository |
+|---|---|
+| `es_depth_law.ipynb` | `notebook/es_depth_law.ipynb` |
+| `es_depth_law.html` | `notebook/es_depth_law.html` |
+| `es_depth_law_paper.pdf` | `paper/paper.pdf` (six pages) |
+
+Nothing else here is submitted. The notebook is self-contained: all q and Python code is inside it, and it runs with no other file present (`python tools/make_submission.py --test` proves it by running the notebook alone in an empty folder).
+
+**Editing.** The notebook is generated. Change `notebook/src/*.txt` or `q/pipeline.q` and run `python tools/run_all.py`; edits made directly in the `.ipynb` are overwritten by the next build. The paper is `paper/paper.tex` and is at its six-page limit, so check the page count after any change.
+
 ## Status
 
-The notebook and its HTML export are in `notebook/`. The six-page write-up is in `paper/`.
+The notebook, its HTML export and the six-page paper are complete. The author line of the paper (`paper/paper.tex`, the `\author` line) still needs the team's names.
 
 ## References
 
